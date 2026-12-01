@@ -137,42 +137,55 @@ async function ensureNewFiles(root, check) {
   }
 }
 
-async function patchDockerfile(file, check) {
+export async function patchDockerfile(file, check) {
+  const existing = await readFile(file, 'utf8')
+  const legacyBun = withDetectedLineEndings(existing, 'ARG BUN_IMAGE=oven/bun:1.3.13\n')
+  if (existing.includes(legacyBun)) {
+    if (check) throw new Error(`Infinite Canvas Bun image drift in ${file}`)
+    await writeFile(file, existing.replace(legacyBun, withDetectedLineEndings(existing, 'ARG BUN_IMAGE=oven/bun:1.3.13-alpine\n')), 'utf8')
+  }
   await ensureReplace(
     file,
     'ARG NODE_IMAGE=node:24-alpine\n',
-    'ARG NODE_IMAGE=node:24-alpine\nARG BUN_IMAGE=oven/bun:1.3.13\n',
-    'ARG BUN_IMAGE=oven/bun:1.3.13',
+    'ARG NODE_IMAGE=node:24-alpine\nARG BUN_IMAGE=oven/bun:1.3.13-alpine\n',
+    'ARG BUN_IMAGE=oven/bun:1.3.13-alpine',
     check
   )
 
   const canvasStage = `# -----------------------------------------------------------------------------
 # Stage 0: Infinite Canvas Builder
 # -----------------------------------------------------------------------------
-FROM --platform=\${BUILDPLATFORM} \${BUN_IMAGE} AS canvas-builder
+FROM --platform=\${BUILDPLATFORM} \${BUN_IMAGE} AS canvas-bun
+
+FROM --platform=\${BUILDPLATFORM} \${NODE_IMAGE} AS canvas-builder
+COPY --from=canvas-bun /usr/local/bin/bun /usr/local/bin/bun
 
 WORKDIR /app
 COPY integrations/infinite-canvas ./infinite-canvas
-COPY scripts/apply-infinite-canvas-patches.mjs ./scripts/apply-infinite-canvas-patches.mjs
+COPY scripts/apply-infinite-canvas-patches.mjs scripts/build-infinite-canvas.mjs ./scripts/
 COPY scripts/infinite-canvas-integration ./scripts/infinite-canvas-integration
-RUN bun ./scripts/apply-infinite-canvas-patches.mjs --root /app/infinite-canvas
+RUN node ./scripts/apply-infinite-canvas-patches.mjs --root /app/infinite-canvas
 
-WORKDIR /app/infinite-canvas/web
-RUN --mount=type=cache,id=infinite-canvas-bun,target=/root/.bun/install/cache \\
-    bun install --frozen-lockfile --cache-dir=/root/.bun/install/cache
-RUN VITE_BASE=/canvas-app/ bun run typecheck && VITE_BASE=/canvas-app/ bun run build && cp ../VERSION dist/version.txt
+RUN --mount=type=cache,id=infinite-canvas-npm,target=/root/.npm \\
+    node ./scripts/build-infinite-canvas.mjs --root /app/infinite-canvas
 
 # -----------------------------------------------------------------------------
 # Stage 1: Frontend Builder
 # -----------------------------------------------------------------------------
 `
-  await ensureReplace(
-    file,
-    '# -----------------------------------------------------------------------------\n# Stage 1: Frontend Builder\n# -----------------------------------------------------------------------------\n',
-    canvasStage,
-    'AS canvas-builder',
-    check
-  )
+  const current = await readFile(file, 'utf8')
+  if (!current.includes('AS canvas-builder')) {
+    await ensureReplace(file, '# -----------------------------------------------------------------------------\n# Stage 1: Frontend Builder\n# -----------------------------------------------------------------------------\n', canvasStage, 'AS canvas-builder', check)
+  } else {
+    const stageStart = current.indexOf(withDetectedLineEndings(current, '# -----------------------------------------------------------------------------\n# Stage 0: Infinite Canvas Builder\n'))
+    const stageEnd = current.indexOf(withDetectedLineEndings(current, '# -----------------------------------------------------------------------------\n# Stage 1: Frontend Builder\n'), stageStart)
+    if (stageStart < 0 || stageEnd < 0) throw new Error(`Infinite Canvas Docker stage missing in ${file}`)
+    const expectedStage = withDetectedLineEndings(current, canvasStage.slice(0, canvasStage.lastIndexOf('# -----------------------------------------------------------------------------\n# Stage 1: Frontend Builder\n')))
+    if (current.slice(stageStart, stageEnd) !== expectedStage) {
+      if (check) throw new Error(`Infinite Canvas Docker stage drift in ${file}`)
+      await writeFile(file, current.slice(0, stageStart) + expectedStage + current.slice(stageEnd), 'utf8')
+    }
+  }
   await ensureReplace(
     file,
     'RUN pnpm run build\n',

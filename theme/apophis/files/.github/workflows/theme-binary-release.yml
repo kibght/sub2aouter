@@ -241,12 +241,8 @@ jobs:
           set -euo pipefail
           source scripts/ci/retry.sh
           node scripts/apply-infinite-canvas-patches.mjs --root integrations/infinite-canvas
-          cd integrations/infinite-canvas/web
-          retry_with_backoff 3 10 bun install --frozen-lockfile
-          VITE_BASE=/canvas-app/ bun run typecheck
-          VITE_BASE=/canvas-app/ bun run build
-          cp ../VERSION dist/version.txt
-          cd ../../..
+          retry_with_backoff 3 10 node scripts/build-infinite-canvas.mjs --root integrations/infinite-canvas --install
+          node scripts/build-infinite-canvas.mjs --root integrations/infinite-canvas --typecheck --build
           mkdir -p backend/internal/web/dist/canvas-app
           cp -a integrations/infinite-canvas/web/dist/. backend/internal/web/dist/canvas-app/
 

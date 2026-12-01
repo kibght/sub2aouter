@@ -3,11 +3,85 @@ import assert from 'node:assert/strict'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { existsSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { patchDockerfile } from '../apply-sub2-infinite-canvas-integration.mjs'
 
 import {
   applyInfiniteCanvasPatches,
   patchModelScriptEditorModalStyles,
 } from '../apply-infinite-canvas-patches.mjs'
+
+const legacyFixtures = {
+  'web/index.html': '        <script>\n        </script>\n',
+  'web/src/router.tsx': 'export const router = createBrowserRouter([\n]);\n',
+  'web/src/components/layout/client-root-init.tsx': 'import { usePromptSourceScheduler } from "@/hooks/use-prompt-source-scheduler";\nfunction Init() {\n    usePromptSourceScheduler();\n}\n',
+  'web/src/layouts/user-layout.tsx': 'export default function UserLayout({ children }: { children: ReactNode }) {\n    return (\n                <AppTopNav />\n    );\n}\n',
+  'web/src/components/agent/agent-chat.tsx': '<Working detail={"detail" in working ? working.detail : undefined} />\n',
+  'web/src/pages/home/index.tsx': '<main>\n    <Button size="large" onClick={() => navigate("/canvas")}>\n        Open canvas\n    </Button>\n</main>\n',
+  'web/src/services/api/image.ts': 'function request() {\n                response_format: "b64_json",\n    formData.set("response_format", "b64_json");\n    files.forEach((file) => formData.append("image", file));\n}\n',
+  'web/src/services/image-storage.ts': 'export async function imageToDataUrl(image: { url?: string; dataUrl?: string; storageKey?: string }, options?: ImageReadOptions) {\n    const url = image.dataUrl || (await resolveImageUrl(image.storageKey, image.url || ""));\n    return blobToDataUrl(await fetchImageBlob(url, options));\n}\n',
+  'canvas-agent/src/agent/codex-history.test.ts': `const invalidUtf8 = "${String.fromCharCode(0xfffd).repeat(2)}";\n`,
+}
+
+test('v1 workspace adapter preserves immutable upstream contracts and applies twice', { skip: !existsSync('integrations/infinite-canvas/apps/web/package.json') }, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'infinite-canvas-workspace-'))
+  try {
+    const patches = JSON.parse(await readFile('scripts/infinite-canvas-integration/workspace-type-compatibility.json', 'utf8'))
+    const files = [...new Set([
+      ...patches.map((patch) => patch.file),
+      'apps/web/index.html', 'apps/web/src/router.tsx',
+      'packages/workbench/src/components/layout/client-root-init.tsx',
+      'packages/workbench/src/layouts/user-layout.tsx',
+    ])]
+    for (const file of files) {
+      const original = spawnSync('git', ['-C', 'integrations/infinite-canvas', 'show', `HEAD:${file}`], { encoding: 'utf8', windowsHide: true })
+      assert.equal(original.status, 0, original.stderr)
+      await mkdir(path.dirname(path.join(root, file)), { recursive: true })
+      await writeFile(path.join(root, file), original.stdout.replace(/\r?\n/g, '\r\n'), 'utf8')
+    }
+    await applyInfiniteCanvasPatches({ root })
+    const first = await Promise.all(files.map((file) => readFile(path.join(root, file), 'utf8')))
+    await applyInfiniteCanvasPatches({ root })
+    assert.deepEqual(await Promise.all(files.map((file) => readFile(path.join(root, file), 'utf8'))), first)
+    const bridge = await readFile(path.join(root, 'packages/workbench/src/lib/sub2-bridge.ts'), 'utf8')
+    assert.match(bridge, /await updateChannels\(gatewayChannels\)/)
+    assert.match(bridge, /autoFetchGroupId: unconfigured\.group\.id/)
+    assert.doesNotMatch(bridge, /updateConfig\("apiFormat"/)
+    assert.match(await readFile(path.join(root, 'apps/web/src/router.tsx'), 'utf8'), /basename: routerBasename/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('Canvas Docker migration replaces a CRLF legacy stage without duplicate Bun ARGs', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'canvas-docker-migration-'))
+  const file = path.join(root, 'Dockerfile')
+  try {
+    const divider = '# -----------------------------------------------------------------------------'
+    const legacy = [
+      'ARG NODE_IMAGE=node:24-alpine', 'ARG BUN_IMAGE=oven/bun:1.3.13',
+      divider, '# Stage 0: Infinite Canvas Builder', divider,
+      'FROM --platform=${BUILDPLATFORM} ${BUN_IMAGE} AS canvas-builder',
+      divider, '# Stage 1: Frontend Builder', divider, 'RUN pnpm run build',
+      'COPY --from=canvas-builder /app/infinite-canvas/web/dist /app/backend/internal/web/dist/canvas-app', '',
+    ].join('\r\n')
+    await writeFile(file, legacy, 'utf8')
+    await assert.rejects(patchDockerfile(file, true), /drift/)
+    assert.equal(await readFile(file, 'utf8'), legacy)
+    await patchDockerfile(file, false)
+    const migrated = await readFile(file, 'utf8')
+    await patchDockerfile(file, true)
+    await patchDockerfile(file, false)
+    assert.equal(await readFile(file, 'utf8'), migrated)
+    assert.equal((migrated.match(/^ARG BUN_IMAGE=/gm) || []).length, 1)
+    assert.match(migrated, /ARG BUN_IMAGE=oven\/bun:1\.3\.13-alpine\r\n/)
+    assert.match(migrated, /node \.\/scripts\/build-infinite-canvas\.mjs --root \/app\/infinite-canvas/)
+    assert.doesNotMatch(migrated, /(^|[^\r])\n/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test('infinite canvas adapter removes the Ant Design 6 modal content style key', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'infinite-canvas-model-script-editor-'))
@@ -52,7 +126,7 @@ test('infinite canvas adapter applies cleanly and remains idempotent', async () 
     ]) {
       const target = path.join(root, relative)
       await mkdir(path.dirname(target), { recursive: true })
-      await cp(path.join('integrations/infinite-canvas', relative), target, { recursive: true })
+      await writeFile(target, legacyFixtures[relative], 'utf8')
     }
 
     await applyInfiniteCanvasPatches({ root })
@@ -133,7 +207,7 @@ test('infinite canvas adapter accepts the translated v0.14 home button', async (
     ]) {
       const target = path.join(root, relative)
       await mkdir(path.dirname(target), { recursive: true })
-      await cp(path.join('integrations/infinite-canvas', relative), target, { recursive: true })
+      await writeFile(target, legacyFixtures[relative], 'utf8')
     }
 
     const homePath = path.join(root, 'web/src/pages/home/index.tsx')

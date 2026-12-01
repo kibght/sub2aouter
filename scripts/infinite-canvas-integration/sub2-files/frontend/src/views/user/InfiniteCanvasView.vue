@@ -39,6 +39,7 @@
           </span>
 
           <button
+            v-if="legacyAgentSupported"
             type="button"
             class="btn btn-secondary btn-sm"
             data-test="codex-agent-toggle"
@@ -107,7 +108,7 @@
         </template>
 
         <aside
-          v-if="showAgentGuide"
+          v-if="legacyAgentSupported && showAgentGuide"
           class="canvas-agent-card"
           data-test="codex-agent-card"
           aria-labelledby="codex-agent-card-title"
@@ -215,6 +216,7 @@ const loadingKeys = ref(true)
 const frameRevision = ref(0)
 const canvasStatus = ref<CanvasStatus>('idle')
 const showAgentGuide = ref(false)
+const legacyAgentSupported = ref(false)
 const agentStatus = ref<AgentStatus>('checking')
 const agentCommandCopied = ref(false)
 const canvasUrl = normalizeCanvasAppPath()
@@ -276,6 +278,16 @@ function sendStandaloneConfig() {
   sendCanvasConfig(standaloneWindow)
 }
 
+function updateAgentCapability(event: MessageEvent) {
+  const supported = event.data?.capabilities?.legacyAgent !== false
+  const changed = legacyAgentSupported.value !== supported
+  legacyAgentSupported.value = supported
+  if (!supported) {
+    showAgentGuide.value = false
+    agentCheckController?.abort()
+  } else if (changed) void checkAgent()
+}
+
 function handleMessage(event: MessageEvent) {
   const iframeTarget = canvasFrame.value?.contentWindow ?? null
   const isIframeMessage = isTrustedCanvasReadyMessage(event, iframeTarget, window.location.origin)
@@ -285,10 +297,12 @@ function handleMessage(event: MessageEvent) {
       || isTrustedCanvasConfiguredMessage(event, standaloneWindow, window.location.origin))
 
   if (isTrustedCanvasReadyMessage(event, iframeTarget, window.location.origin)) {
+    updateAgentCapability(event)
     sendCanvasConfig(iframeTarget)
     return
   }
   if (isTrustedCanvasReadyMessage(event, standaloneWindow, window.location.origin)) {
+    updateAgentCapability(event)
     sendCanvasConfig(standaloneWindow)
     return
   }
@@ -309,6 +323,8 @@ function handleFrameLoad() {
 
 function reloadCanvas() {
   clearConnectTimer()
+  legacyAgentSupported.value = false
+  showAgentGuide.value = false
   canvasStatus.value = apiKeys.value.length ? 'connecting' : 'idle'
   frameRevision.value += 1
   if (apiKeys.value.length) startConnectTimer()
@@ -322,6 +338,7 @@ function openStandalone() {
 }
 
 async function checkAgent() {
+  if (!legacyAgentSupported.value) return
   agentCheckController?.abort()
   if (agentCheckTimer) clearTimeout(agentCheckTimer)
 
@@ -414,7 +431,6 @@ onMounted(() => {
   })
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
   void loadApiKeys()
-  void checkAgent()
 })
 
 onBeforeUnmount(() => {

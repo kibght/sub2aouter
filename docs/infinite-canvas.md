@@ -35,6 +35,19 @@ GET /canvas-app/version.txt
 
 页面只读取当前用户的 active API Key，并通过同源 `postMessage` 传递给 Canvas。API Key 不会放进 URL。
 
+## Canvas v1 migration
+
+Canvas v1 uses `apps/web` and `packages/workbench`, with the upstream pinned pnpm workspace lockfile. Build both supported layouts with:
+
+```bash
+node scripts/apply-infinite-canvas-patches.mjs --root integrations/infinite-canvas
+node scripts/build-infinite-canvas.mjs --root integrations/infinite-canvas
+```
+
+The build helper installs frozen dependencies, checks types, builds with `/canvas-app/` as the base, and normalizes the output to `integrations/infinite-canvas/web/dist` for the existing release packaging.
+
+Upstream v1 removed the legacy `@basketikun/canvas-agent` CLI connection protocol and the English locale module. The following CLI connection section applies only to Canvas 0.x. The Sub2 toolbar shows that guide only after a trusted legacy Canvas bridge announces readiness; v1 does not trigger localhost Agent probes. Gateway keys, model discovery, themes, embedded layout, and standalone windows remain integrated. On first use without configured models, the native channel settings open and fetch the selected gateway group's model list.
+
 ## 第一阶段 Codex Agent 连接
 
 - 固定入口：`/canvas-app/canvas?mode=new`

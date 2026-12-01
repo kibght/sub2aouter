@@ -87,14 +87,11 @@ jobs:
       - name: Apply integration adapter
         run: node scripts/apply-infinite-canvas-patches.mjs --root integrations/infinite-canvas
       - name: Install Infinite Canvas dependencies
-        working-directory: integrations/infinite-canvas/web
-        run: bun install --frozen-lockfile
+        run: node scripts/build-infinite-canvas.mjs --root integrations/infinite-canvas --install
       - name: Infinite Canvas typecheck
-        working-directory: integrations/infinite-canvas/web
-        run: VITE_BASE=/canvas-app/ bun run typecheck
+        run: node scripts/build-infinite-canvas.mjs --root integrations/infinite-canvas --typecheck
       - name: Infinite Canvas production build
-        working-directory: integrations/infinite-canvas/web
-        run: VITE_BASE=/canvas-app/ bun run build && cp ../VERSION dist/version.txt
+        run: node scripts/build-infinite-canvas.mjs --root integrations/infinite-canvas --build
       - name: Integration contract tests
         run: |
           node scripts/apply-sub2-infinite-canvas-integration.mjs --root . --check

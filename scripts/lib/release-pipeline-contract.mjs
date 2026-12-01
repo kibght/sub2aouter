@@ -14,6 +14,7 @@ export const RELEASE_PIPELINE_FILES = Object.freeze([
   'tools/check_pnpm_audit_exceptions.py',
   'scripts/resolve-github-release.mjs',
   'scripts/check-sync-health.mjs',
+  'scripts/build-infinite-canvas.mjs',
   'scripts/ci/retry.sh',
   'scripts/ci/release-identity.sh',
   'scripts/ci/preserve-upstream-metadata.sh',
@@ -332,7 +333,7 @@ export async function verifyReleasePipelineContract(root = '.', options = {}) {
   check('canvas_sync.schedule', canvasSyncPath, hasPattern(canvasSync, /cron:\s*'17 \* \* \* \*'/), 'The unified upstream coordinator must run hourly off the load boundary.')
   check('canvas_sync.release_metadata', canvasSyncPath, canvasSync.includes('node scripts/resolve-github-release.mjs') && canvasSync.includes('--repository "$CANVAS_REPOSITORY"') && canvasSync.includes('INFINITE_CANVAS_RELEASE_TAG'), 'Infinite Canvas sync must inspect published release metadata before syncing.')
   check('canvas_sync.release_fail_closed', canvasSyncPath, canvasSync.includes('steps.canvas_release.outputs.found') && !/releases\/latest[^\n]*\|\| true/.test(canvasSync) && canvasSync.includes('RELEASE_TAG: ${{ steps.canvas_release.outputs.tag }}') && !canvasSync.includes('RELEASE_TAG="${{ steps.canvas_release.outputs.tag }}"') && canvasSync.includes('merge-base --is-ancestor "$CURRENT_SHA" "$LATEST_SHA"'), 'Infinite Canvas discovery must fail closed, pass external tags through env, and reject downgrades.')
-  check('canvas_sync.adapter_gate', canvasSyncPath, canvasSync.includes('apply-infinite-canvas-patches.mjs') && canvasSync.includes('bun run typecheck') && canvasSync.includes('bun run build'), 'Infinite Canvas sync must gate the submodule update on adapter checks and a production build.')
+  check('canvas_sync.adapter_gate', canvasSyncPath, canvasSync.includes('apply-infinite-canvas-patches.mjs') && canvasSync.includes('build-infinite-canvas.mjs --root integrations/infinite-canvas --typecheck --build') && (files.get('scripts/build-infinite-canvas.mjs') || '').includes("'run', 'typecheck'") && (files.get('scripts/build-infinite-canvas.mjs') || '').includes("'run', 'build'"), 'Infinite Canvas sync must gate the submodule update on adapter checks and a production build.')
   check('canvas_sync.full_ci_gate', canvasSyncPath,
     canvasSync.includes('uses: ./.github/workflows/backend-ci.yml') &&
     canvasSync.includes('ref: ${{ needs.update.outputs.update_sha }}') &&

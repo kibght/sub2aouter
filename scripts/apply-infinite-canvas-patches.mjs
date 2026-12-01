@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -9,7 +10,7 @@ const templateRoot = path.join(scriptDir, 'infinite-canvas-integration', 'canvas
 
 async function replaceOnce(file, marker, replacement, sentinel) {
   let content = await readFile(file, 'utf8')
-  if (sentinel && content.includes(sentinel)) return false
+  if (sentinel && (content.includes(sentinel) || content.includes(sentinel.replaceAll('\n', '\r\n')))) return false
   let effectiveMarker = marker
   let effectiveReplacement = replacement
   let index = content.indexOf(effectiveMarker)
@@ -267,6 +268,10 @@ async function copyTemplate(root, relative) {
 
 export async function applyInfiniteCanvasPatches({ root }) {
   const resolvedRoot = path.resolve(root)
+  if (existsSync(path.join(resolvedRoot, 'apps/web/src/router.tsx'))) {
+    await applyWorkspacePatches(resolvedRoot)
+    return
+  }
   const indexPath = path.join(resolvedRoot, 'web/index.html')
   const routerPath = path.join(resolvedRoot, 'web/src/router.tsx')
   const initPath = path.join(resolvedRoot, 'web/src/components/layout/client-root-init.tsx')
@@ -346,6 +351,49 @@ export async function applyInfiniteCanvasPatches({ root }) {
     '                {!embedded && <AppTopNav />}',
     '{!embedded && <AppTopNav />}'
   )
+}
+
+async function applyWorkspacePatches(root) {
+  const compatibility = JSON.parse(await readFile(path.join(scriptDir, 'infinite-canvas-integration/workspace-type-compatibility.json'), 'utf8'))
+  for (const patch of compatibility) {
+    await replaceOnce(path.join(root, patch.file), patch.marker, patch.replacement, patch.replacement)
+  }
+  const workbench = path.join(root, 'packages/workbench/src')
+  const bridgePath = path.join(workbench, 'lib/sub2-bridge.ts')
+  await copyFile(path.join(templateRoot, 'workspace/sub2-bridge.ts'), bridgePath)
+  const routerPath = path.join(root, 'apps/web/src/router.tsx')
+  await replaceOnce(
+    routerPath,
+    'export const router = createBrowserRouter([',
+    'const routerBasename = import.meta.env.BASE_URL.replace(/\\/$/, "") || "/";\n\nexport const router = createBrowserRouter([',
+    'const routerBasename = import.meta.env.BASE_URL'
+  )
+  let router = await readFile(routerPath, 'utf8')
+  if (!router.includes('basename: routerBasename')) {
+    if (!/\]\);\s*$/.test(router)) throw new Error(`Infinite Canvas router closing marker not found in ${routerPath}`)
+    router = router.replace(/\]\);\s*$/, '], { basename: routerBasename });\n')
+    await writeFile(routerPath, router, 'utf8')
+  }
+  await replaceOnce(path.join(root, 'apps/web/index.html'), '        <script>\n', '        <script nonce="__CSP_NONCE_VALUE__">\n', 'nonce="__CSP_NONCE_VALUE__"')
+  await replaceOnce(path.join(root, 'apps/web/index.html'), 'src="/config.js"', 'src="%BASE_URL%config.js"', 'src="%BASE_URL%config.js"')
+  const initPath = path.join(workbench, 'components/layout/client-root-init.tsx')
+  await replaceOnce(
+    initPath,
+    'import { usePromptSourceScheduler } from "@workbench/hooks/use-prompt-source-scheduler";',
+    'import { usePromptSourceScheduler } from "@workbench/hooks/use-prompt-source-scheduler";\nimport { installSub2Bridge } from "@workbench/lib/sub2-bridge";',
+    'import { installSub2Bridge } from "@workbench/lib/sub2-bridge";'
+  )
+  await replaceOnce(initPath, '    usePromptSourceScheduler();\n', '    usePromptSourceScheduler();\n    useEffect(() => installSub2Bridge(), []);\n', 'useEffect(() => installSub2Bridge(), []);')
+  const layoutPath = path.join(workbench, 'layouts/user-layout.tsx')
+  await replaceOnce(
+    layoutPath,
+    '    const sidebar = !canvas;',
+    '    const embedded = typeof window !== "undefined" && window.parent !== window;\n    const sidebar = !canvas && !embedded;',
+    'const embedded = typeof window !== "undefined" && window.parent !== window;'
+  )
+  await replaceOnce(layoutPath, '{!canvas && layout && binding ?', '{!canvas && !embedded && layout && binding ?', '{!canvas && !embedded && layout && binding ?')
+  // v1 reads reference originals through StorageAdapter and already exposes /create.
+  // The former image-storage, /image, Ant Design, and CLI-history patches are obsolete.
 }
 
 async function main() {

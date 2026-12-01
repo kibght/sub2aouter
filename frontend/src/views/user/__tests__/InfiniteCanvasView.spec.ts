@@ -97,6 +97,17 @@ describe.each(['https://api.kinght.top', 'https://api.aouter.top'])('InfiniteCan
     })
     await flushPromises()
 
+    expect(fetchAgentConfig).not.toHaveBeenCalled()
+    const iframe = wrapper.get('iframe').element as HTMLIFrameElement
+    const targetWindow = { postMessage: vi.fn() } as unknown as Window
+    Object.defineProperty(iframe, 'contentWindow', { value: targetWindow })
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: window.location.origin,
+      source: iframe.contentWindow,
+      data: { type: CANVAS_READY_MESSAGE, version: 1 },
+    }))
+    await flushPromises()
+
     expect(fetchAgentConfig).toHaveBeenCalledWith(
       'http://127.0.0.1:17371/config',
       expect.objectContaining({ credentials: 'omit', cache: 'no-store' }),
@@ -114,6 +125,33 @@ describe.each(['https://api.kinght.top', 'https://api.aouter.top'])('InfiniteCan
 
     await card.get('[data-test="codex-agent-copy"]').trigger('click')
     expect(writeClipboard).toHaveBeenCalledWith('npx -y @basketikun/canvas-agent')
+  })
+
+  it('hides the legacy CLI guide and avoids localhost probes for Canvas v1', async () => {
+    const wrapper = mount(InfiniteCanvasView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          RouterLink: { template: '<a><slot /></a>' },
+          Icon: true,
+        },
+      },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-test="codex-agent-toggle"]').exists()).toBe(false)
+    const iframe = wrapper.get('iframe').element as HTMLIFrameElement
+    const targetWindow = { postMessage: vi.fn() } as unknown as Window
+    Object.defineProperty(iframe, 'contentWindow', { value: targetWindow })
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: window.location.origin,
+      source: iframe.contentWindow,
+      data: { type: CANVAS_READY_MESSAGE, version: 1, capabilities: { legacyAgent: false } },
+    }))
+    await flushPromises()
+    expect(wrapper.find('[data-test="codex-agent-toggle"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="codex-agent-card"]').exists()).toBe(false)
+    expect(targetWindow.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: CANVAS_INIT_MESSAGE }), window.location.origin)
+    expect(fetchAgentConfig).not.toHaveBeenCalled()
   })
 
   it('opens the Infinite Canvas home page in a new window', async () => {
