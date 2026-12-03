@@ -123,6 +123,44 @@ export async function ensureReplace(file, marker, replacement, sentinel, check) 
   return true
 }
 
+export async function patchContentModerationRuntimeCacheTest(file, check = false) {
+  const content = await readFile(file, 'utf8')
+  const cleanupLine = '\tt.Cleanup(svc.Stop) // 等本用例触发的后台刷新结束'
+  const cleanupCount = content.split(cleanupLine).length - 1
+  if (cleanupCount !== 0 && cleanupCount !== 2) {
+    throw new Error(`Unexpected upstream cleanup markers in ${file}: ${cleanupCount}`)
+  }
+  const cleanup = cleanupCount === 2 ? `${cleanupLine}\n` : ''
+  await ensureReplace(
+    file,
+    `\tsvc := runtimeCacheTestService(repo, time.Nanosecond)\n${cleanup}\tinput := runtimeCacheTestInput("blocked")
+
+\tdecision, err := svc.Check(context.Background(), input)
+\trequire.NoError(t, err)
+\trequire.True(t, decision.Blocked)
+
+\trepo.failMultiple(errors.New("database unavailable"))
+`,
+    `\tsvc := runtimeCacheTestService(repo, time.Minute)\n${cleanup}\tinput := runtimeCacheTestInput("blocked")
+
+\tdecision, err := svc.Check(context.Background(), input)
+\trequire.NoError(t, err)
+\trequire.True(t, decision.Blocked)
+
+\t// Expire deterministically because coarse clock resolution can make a nanosecond TTL flaky.
+\tcurrent := svc.runtimeSnapshot.Load()
+\trequire.NotNil(t, current)
+\texpired := *current
+\texpired.loadedAt = time.Now().Add(-2 * time.Minute)
+\tsvc.runtimeSnapshot.Store(&expired)
+
+\trepo.failMultiple(errors.New("database unavailable"))
+`,
+    'Expire deterministically because coarse clock resolution can make a nanosecond TTL flaky.',
+    check
+  )
+}
+
 async function ensureNewFiles(root, check) {
   for (const relative of newFiles) {
     const source = path.join(templateRoot, relative)
@@ -328,34 +366,8 @@ export async function applySub2InfiniteCanvasIntegration({ root, check = false }
     await reconcileInfiniteCanvasLocaleBlock(file, locale.block, check)
   }
 
-  await ensureReplace(
+  await patchContentModerationRuntimeCacheTest(
     path.join(resolvedRoot, 'backend/internal/service/content_moderation_runtime_cache_test.go'),
-    `\tsvc := runtimeCacheTestService(repo, time.Nanosecond)
-\tinput := runtimeCacheTestInput("blocked")
-
-\tdecision, err := svc.Check(context.Background(), input)
-\trequire.NoError(t, err)
-\trequire.True(t, decision.Blocked)
-
-\trepo.failMultiple(errors.New("database unavailable"))
-`,
-    `\tsvc := runtimeCacheTestService(repo, time.Minute)
-\tinput := runtimeCacheTestInput("blocked")
-
-\tdecision, err := svc.Check(context.Background(), input)
-\trequire.NoError(t, err)
-\trequire.True(t, decision.Blocked)
-
-\t// Expire deterministically because coarse clock resolution can make a nanosecond TTL flaky.
-\tcurrent := svc.runtimeSnapshot.Load()
-\trequire.NotNil(t, current)
-\texpired := *current
-\texpired.loadedAt = time.Now().Add(-2 * time.Minute)
-\tsvc.runtimeSnapshot.Store(&expired)
-
-\trepo.failMultiple(errors.New("database unavailable"))
-`,
-    'Expire deterministically because coarse clock resolution can make a nanosecond TTL flaky.',
     check
   )
 
