@@ -7,6 +7,8 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const scriptPath = fileURLToPath(new URL('../sync-published-upstream.mjs', import.meta.url))
+const CONTENT_MODERATION_CACHE_TEST = 'backend/internal/service/content_moderation_runtime_cache_test.go'
+const GROUP_DUPLICATE_TEST = 'frontend/src/views/admin/__tests__/GroupsView.duplicate.spec.ts'
 
 function git(root, args, options = {}) {
   return execFileSync('git', args, {
@@ -127,6 +129,67 @@ test('sync leaves main unchanged when the upstream delta conflicts with a reposi
     git(data.root, [`--git-dir=${data.origin}`, 'show', 'refs/heads/main:shared.txt']),
     'repository edit',
   )
+})
+
+test('sync preserves focused repository tests while carrying compatible upstream test fixes', async (t) => {
+  const backendTest = [
+    'package service',
+    'func TestContentModerationRuntimeSnapshotRefreshFailureKeepsStaleConfig(t *testing.T) {',
+    '\tsvc := runtimeCacheTestService(repo, time.Minute)',
+    '\tinput := runtimeCacheTestInput("blocked")',
+    '}',
+    'func TestContentModerationRuntimeSnapshotRefreshFailureBacksOff(t *testing.T) {',
+    '\tsvc := runtimeCacheTestService(repo, time.Minute)',
+    '\tinput := runtimeCacheTestInput("blocked")',
+    '}',
+    '',
+  ].join('\n')
+  const backendWithCleanup = backendTest.replaceAll(
+    '\tsvc := runtimeCacheTestService(repo, time.Minute)\n',
+    '\tsvc := runtimeCacheTestService(repo, time.Minute)\n\tt.Cleanup(svc.Stop) // 等本用例触发的后台刷新结束\n',
+  )
+  const groupsTest = [
+    'describe("GroupsView legacy group tests", () => {',
+    '  expect(updateGroup).toHaveBeenCalledWith(42, expect.objectContaining({',
+    '    codex_models_manifest_config: {',
+    '      enabled: true, account_ids: [5], fallback_to_scheduler: true',
+    '    }',
+    '  }))',
+    '})',
+    '',
+  ].join('\n')
+  const focusedGroupsTest = 'describe("repository focused duplicate-action tests", () => {})\n'
+  const data = await fixture(t, {
+    initialTag: 'v1.0.0',
+    baseFiles: {
+      [CONTENT_MODERATION_CACHE_TEST]: backendTest,
+      [GROUP_DUPLICATE_TEST]: groupsTest,
+    },
+    localFiles: {
+      [CONTENT_MODERATION_CACHE_TEST]: backendTest.replaceAll(
+        '\tsvc := runtimeCacheTestService(repo, time.Minute)\n',
+        '\tsvc := runtimeCacheTestService(repo, time.Minute)\n\t// repository-specific assertion\n',
+      ),
+      [GROUP_DUPLICATE_TEST]: focusedGroupsTest,
+    },
+    upstreamFiles: {
+      [CONTENT_MODERATION_CACHE_TEST]: backendWithCleanup,
+      [GROUP_DUPLICATE_TEST]: groupsTest.replace(
+        'enabled: true, account_ids: [5], fallback_to_scheduler: true',
+        'enabled: true, account_ids: [5], fallback_to_scheduler: true, keep_hidden_auto_modes: false',
+      ),
+    },
+  })
+
+  const result = sync(data)
+
+  assert.equal(result.status, 0, result.stderr)
+  const main = `--git-dir=${data.origin}`
+  const publishedBackend = git(data.root, [main, 'show', `main:${CONTENT_MODERATION_CACHE_TEST}`])
+  const publishedGroups = git(data.root, [main, 'show', `main:${GROUP_DUPLICATE_TEST}`])
+  assert.equal(publishedBackend.match(/t\.Cleanup\(svc\.Stop\)/g)?.length, 2)
+  assert.equal(publishedBackend.match(/repository-specific assertion/g)?.length, 2)
+  assert.equal(publishedGroups, focusedGroupsTest.trim())
 })
 
 test('sync preserves customized Dockerfiles when the upstream Go image update is already applied', async (t) => {

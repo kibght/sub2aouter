@@ -35,6 +35,9 @@ const MERGED_SOURCE_PATHS = [
 ]
 const GO_IMAGE_SOURCE_PATHS = ['Dockerfile', 'backend/Dockerfile', 'deploy/Dockerfile']
 const GO_IMAGE_PATTERN = /\bgolang:\d+\.\d+\.\d+-alpine(?=[\s"']|$)/g
+const CONTENT_MODERATION_CACHE_TEST = 'backend/internal/service/content_moderation_runtime_cache_test.go'
+const GROUP_DUPLICATE_TEST = 'frontend/src/views/admin/__tests__/GroupsView.duplicate.spec.ts'
+const KNOWN_UPSTREAM_TEST_CONFLICTS = new Set([CONTENT_MODERATION_CACHE_TEST, GROUP_DUPLICATE_TEST])
 
 function runGit(args, { input, quiet = false, allowFailure = false } = {}) {
   const result = spawnSync('git', args, {
@@ -145,6 +148,57 @@ async function mergeSourceFile(baseSha, upstreamSha, file) {
     await writeFile(currentPath, merged, 'utf8')
   } finally {
     await rm(temporaryRoot, { recursive: true, force: true })
+  }
+}
+
+function addContentModerationTestCleanup(source) {
+  const testNames = [
+    'TestContentModerationRuntimeSnapshotRefreshFailureKeepsStaleConfig',
+    'TestContentModerationRuntimeSnapshotRefreshFailureBacksOff',
+  ]
+  for (const testName of testNames) {
+    const start = source.indexOf(`func ${testName}(`)
+    if (start < 0) throw new Error(`Could not find upstream test ${testName}.`)
+    const nextFunction = source.indexOf('\nfunc ', start + 1)
+    const end = nextFunction < 0 ? source.length : nextFunction
+    const body = source.slice(start, end)
+    if (/^[ \t]*t\.Cleanup\(svc\.Stop\)/m.test(body)) continue
+    const svcLine = /^[ \t]*svc := runtimeCacheTestService\([^\r\n]+\)(\r?\n)/m.exec(body)
+    if (!svcLine) throw new Error(`Could not locate service setup in ${testName}.`)
+    const cleanup = `${svcLine[0].slice(0, svcLine[0].indexOf('svc'))}t.Cleanup(svc.Stop) // 等本用例触发的后台刷新结束${svcLine[1]}`
+    const updatedBody = body.slice(0, svcLine.index + svcLine[0].length) + cleanup + body.slice(svcLine.index + svcLine[0].length)
+    source = source.slice(0, start) + updatedBody + source.slice(end)
+  }
+  return source
+}
+
+async function resolveKnownUpstreamTestConflicts(conflicts, baseSha, upstreamSha) {
+  if (conflicts.length === 0 || conflicts.some((file) => !KNOWN_UPSTREAM_TEST_CONFLICTS.has(file))) {
+    throw new Error(`Upstream patch has unresolved conflicts: ${conflicts.join(', ') || 'unknown files'}.`)
+  }
+
+  for (const file of conflicts) {
+    const baseText = gitBlob(baseSha, file)
+    const upstreamText = gitBlob(upstreamSha, file)
+    runGit(['checkout', '--ours', '--', file])
+
+    if (file === CONTENT_MODERATION_CACHE_TEST) {
+      const cleanupLine = 't.Cleanup(svc.Stop) // 等本用例触发的后台刷新结束'
+      if (baseText.includes(cleanupLine) || !upstreamText.includes(cleanupLine)) {
+        throw new Error(`Unexpected upstream test change in ${file}.`)
+      }
+      const currentText = await readFile(path.join(ROOT, file), 'utf8')
+      await writeFile(path.join(ROOT, file), addContentModerationTestCleanup(currentText), 'utf8')
+    } else {
+      const previousAssertion = 'enabled: true, account_ids: [5], fallback_to_scheduler: true'
+      const updatedAssertion = `${previousAssertion}, keep_hidden_auto_modes: false`
+      if (!baseText.includes(previousAssertion) || !upstreamText.includes(updatedAssertion)) {
+        throw new Error(`Unexpected upstream test change in ${file}.`)
+      }
+      // The repository has a focused duplicate-action suite at this path; keep it intact when upstream edits its broader suite.
+    }
+
+    runGit(['add', '--', file])
   }
 }
 
@@ -298,7 +352,16 @@ async function main() {
     ...appliedGoImagePaths.map((file) => `:(exclude)${file}`),
   ], { quiet: true }).stdout
   if (patch.length > 0) {
-    runGit(['apply', '--3way', '--index'], { input: patch })
+    const applyResult = runGit(['apply', '--3way', '--index'], { input: patch, quiet: true, allowFailure: true })
+    if (applyResult.status !== 0) {
+      const conflicts = gitText(['diff', '--name-only', '--diff-filter=U']).split(/\r?\n/).filter(Boolean)
+      try {
+        await resolveKnownUpstreamTestConflicts(conflicts, baseSha, upstreamSha)
+      } catch (error) {
+        if (applyResult.stderr?.length) process.stderr.write(applyResult.stderr)
+        throw new Error(`git apply --3way --index failed with exit code ${applyResult.status}: ${error.message}`)
+      }
+    }
   }
 
   await preserveThemeOwnedSource()
