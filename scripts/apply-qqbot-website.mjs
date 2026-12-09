@@ -301,6 +301,50 @@ function mergeText(root, file, ours, base, theirs) {
   }
 }
 
+function carriesQQBalanceDelta(ours, base, theirs) {
+  const field = '\tqqNotificationRepo       BalanceNotifyQQRepository\n'
+  const setterAnchor = 'func (s *BalanceNotifyService) SetNotificationEmailService(notificationEmailService *NotificationEmailService) {\n\ts.notificationEmailService = notificationEmailService\n}\n'
+  const setter = '\nfunc (s *BalanceNotifyService) SetBalanceNotifyQQRepository(repo BalanceNotifyQQRepository) {\n\ts.qqNotificationRepo = repo\n}\n'
+  const oldGuard = 'if user == nil || s.emailService == nil || s.settingRepo == nil {'
+  const newGuard = 'if user == nil || s.settingRepo == nil || (s.emailService == nil && s.qqNotificationRepo == nil) {'
+  const queueAnchor = '\trecipients := s.collectBalanceNotifyRecipients(user)\n'
+  const queue = [
+    '\tif s.qqNotificationRepo != nil {',
+    '\t\tqueueCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)',
+    '\t\terr := s.qqNotificationRepo.EnqueueBalanceLow(queueCtx, user.ID, BalanceLowQQAlert{',
+    '\t\t\tBalance:     newBalance,',
+    '\t\t\tThreshold:   threshold,',
+    '\t\t\tSiteName:    siteName,',
+    '\t\t\tRechargeURL: rechargeURL,',
+    '\t\t\tCreatedAt:   time.Now().UTC(),',
+    '\t\t})',
+    '\t\tcancel()',
+    '\t\tif err != nil {',
+    '\t\t\tslog.Error("failed to queue QQ low balance notification", "user_id", user.ID, "error", err)',
+    '\t\t}',
+    '\t}',
+    '',
+  ].join('\n')
+  const send = '\ts.sendBalanceLowEmails(ctx, recipients, user.ID, user.Username, user.Email, newBalance, threshold, siteName, rechargeURL)\n'
+  const guarded = (call) => '\tif s.emailService != nil {\n\t' + call + '\t}\n'
+  const changes = [
+    ['\tnotificationEmailService *NotificationEmailService\n', '\tnotificationEmailService *NotificationEmailService\n' + field],
+    [setterAnchor, setterAnchor + setter],
+    [oldGuard, newGuard],
+    [queueAnchor, queueAnchor + queue],
+    [send, guarded(send)],
+  ]
+  let expected = base
+  for (const [before, after] of changes) {
+    if (expected.split(before).length !== 2) return false
+    expected = expected.replace(before, after)
+  }
+  if (expected !== theirs) return false
+  const current = [field, setter.trimStart(), newGuard, queue]
+  const delivery = [send, send.replace('rechargeURL)', 'rechargeURL, deductionKey)')]
+  return current.every((part) => ours.includes(part)) && delivery.some((call) => ours.includes(guarded(call)))
+}
+
 function mergedFile(root, file, ours, base, theirs) {
   if (equalBytes(ours, theirs) || equalBytes(base, theirs)) return ours
   if (ours !== null && theirs !== null) {
@@ -321,6 +365,7 @@ function mergedFile(root, file, ours, base, theirs) {
     if (equalBytes(ours, base)) return theirs
     fail('Binary source would replace generated changes: ' + file)
   }
+  if (file === 'backend/internal/service/balance_notify_service.go' && carriesQQBalanceDelta(...sourceTexts.map(normalized))) return ours
   return mergeText(root, file, ...sourceTexts)
 }
 

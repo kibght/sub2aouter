@@ -17,16 +17,17 @@ async function fixture(t, options = {}) {
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim()
   const put = async (file, value) => { await mkdir(path.dirname(path.join(root, file)), { recursive: true }); await writeFile(path.join(root, file), value) }
   git('init', '-q'); git('config', 'user.name', 'Overlay Test'); git('config', 'user.email', 'overlay@example.invalid'); git('config', 'core.autocrlf', 'false')
-  await put(servicePath, baseService)
+  const initialService = options.baseService ?? baseService
+  await put(servicePath, initialService)
   await put(routePath, 'bot := v1.Group("/bot")\n')
   git('add', '.'); git('commit', '-qm', 'base')
   const base = git('rev-parse', 'HEAD')
-  await put(servicePath, baseService.replace('delivery = "old"', 'delivery = "reliable"'))
+  await put(servicePath, options.sourceService ?? initialService.replace('delivery = "old"', 'delivery = "reliable"'))
   await put(newPath, options.invalidUTF8 ? Buffer.from([255]) : 'package service\nconst durableDelivery = true\n')
   if (options.unreviewed) await put(routePath, 'bot := v1.Group("/unsafe")\n')
   git('add', '.'); git('commit', '-qm', 'reliability'); git('branch', 'fix/reliability')
   git('checkout', '--detach', '-q', base)
-  let generated = baseService.replace('upstream = "old"', 'upstream = "current"')
+  let generated = options.generatedService ?? initialService.replace('upstream = "old"', 'upstream = "current"')
   if (options.crlf) generated = generated.replaceAll('\n', '\r\n')
   await put(servicePath, generated)
   await put(routePath, 'bot := v1.Group("/admin/bot")\n')
@@ -38,6 +39,57 @@ async function fixture(t, options = {}) {
   }))
   return { root, put, run, manifest, snapshot }
 }
+
+const deductionSignature = 'func (s *BalanceNotifyService) CheckBalanceAfterDeduction(ctx context.Context, user *User, oldBalance, cost float64) {\n'
+const keyedSignature = 'func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Context, user *User, oldBalance, cost float64, deductionKey string) {\n'
+const durableGuard = '\t// Production registers durable events in the balance transaction\'s trigger.\n' +
+  '\t// Keep the legacy path for integrations that do not attach durable storage.\n' +
+  '\tif s.reliabilityRepo != nil {\n\t\treturn\n\t}\n'
+const originalDeduction = 'package service\n\n' + deductionSignature +
+  '\tif !s.canNotifyBalance(user) {\n\t\treturn\n\t}\n' +
+  '\teffectiveThreshold, rechargeURL, ok := s.resolveUserEffectiveThreshold(ctx, user)\n' +
+  '\tif !ok {\n\t\treturn\n\t}\n' +
+  '\tnewBalance := oldBalance - cost\n' +
+  '\tif !crossedDownward(oldBalance, newBalance, effectiveThreshold) {\n\t\treturn\n\t}\n' +
+  '\ts.dispatchBalanceLowEmail(ctx, user, newBalance, effectiveThreshold, rechargeURL)\n}\n'
+const keyedDeduction = originalDeduction.replace(deductionSignature, deductionSignature +
+  '\ts.CheckBalanceAfterDeductionWithKey(ctx, user, oldBalance, cost, "")\n}\n\n' +
+  '// CheckBalanceAfterDeductionWithKey is CheckBalanceAfterDeduction with the\n' +
+  '// committed deduction identity. The identity scopes the delivery dedup key, so\n' +
+  '// a later deduction that crosses the threshold again alerts even on the same\n' +
+  '// UTC day, while a replay of the same deduction stays deduplicated.\n' + keyedSignature,
+).replace('effectiveThreshold, rechargeURL)\n', 'effectiveThreshold, rechargeURL, deductionKey)\n')
+
+for (const crlf of [false, true]) {
+  test('retains deduction identity and guards direct WithKey calls before durable notification delivery' + (crlf ? ' with CRLF' : ''), async (t) => {
+    const f = await fixture(t, {
+      crlf,
+      baseService: originalDeduction,
+      sourceService: originalDeduction.replace(deductionSignature, deductionSignature + durableGuard),
+      generatedService: keyedDeduction,
+    })
+    assert.equal((await f.run()).changed, true)
+    const service = await readFile(path.join(f.root, servicePath), 'utf8')
+    assert.equal(service.replaceAll('\r\n', '\n'), keyedDeduction.replace(keyedSignature, keyedSignature + durableGuard))
+    if (crlf) assert.equal(service.replaceAll('\r\n', '').includes('\n'), false)
+    const before = await f.snapshot()
+    assert.equal((await f.run({ check: true })).changed, false)
+    assert.equal((await f.run()).changed, false)
+    assert.deepEqual(await f.snapshot(), before)
+  })
+}
+
+test('unknown deduction delegation or durable guard changes refuse the whole notification batch', async (t) => {
+  for (const [generatedService, sourceService] of [
+    [keyedDeduction.replace('cost, "")', 'cost, "different")'), originalDeduction.replace(deductionSignature, deductionSignature + durableGuard)],
+    [keyedDeduction, originalDeduction.replace(deductionSignature, deductionSignature + durableGuard.replace('s.reliabilityRepo != nil', 's.reliabilityRepo == nil'))],
+  ]) {
+    const f = await fixture(t, { baseService: originalDeduction, generatedService, sourceService })
+    const before = await f.snapshot()
+    await assert.rejects(f.run(), /Three-way notification merge conflict/)
+    assert.deepEqual(await f.snapshot(), before)
+  }
+})
 
 for (const crlf of [false, true]) {
   test('merges only the notification delta, preserves migrated QQ routes and upstream edits' + (crlf ? ' with CRLF' : ''), async (t) => {

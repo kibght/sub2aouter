@@ -62,15 +62,16 @@ var ProviderSet = wire.NewSet(NewBotLotteryHandler, NewBotRechargeHandler)
 }
 
 async function fixture(t, options = {}) {
+  const initialFiles = { ...baseFiles, ...options.baseFiles }
   const root = await mkdtemp(path.join(os.tmpdir(), 'qqbot-website-test-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: 'pipe' })
   git('init', '-q'); git('config', 'user.name', 'QQ Overlay Test'); git('config', 'user.email', 'qq-overlay@example.invalid'); git('config', 'core.autocrlf', 'false')
   const put = async (file, content) => { await mkdir(path.dirname(path.join(root, file)), { recursive: true }); await writeFile(path.join(root, file), content) }
-  for (const [file, content] of Object.entries(baseFiles)) await put(file, content)
+  for (const [file, content] of Object.entries(initialFiles)) await put(file, content)
   git('add', '.'); git('commit', '-qm', 'website baseline')
   const base = git('rev-parse', 'HEAD').trim()
-  const source = new Map(Object.entries(baseFiles))
+  const source = new Map(Object.entries(initialFiles))
   source.set('frontend/src/views/HomeView.vue', source.get('frontend/src/views/HomeView.vue').replace('Base home', 'QQ website home'))
   source.set('backend/internal/service/payment_order.go', source.get('backend/internal/service/payment_order.go').replace('transportGuard = false', 'transportGuard = true'))
   source.set('frontend/src/api/admin/botLottery.ts', 'export const lotteryEnabled = true\n')
@@ -78,7 +79,7 @@ async function fixture(t, options = {}) {
   if (options.alterSource) options.alterSource(source)
   const paths = []
   for (const [file, content] of source) {
-    if (content !== baseFiles[file]) { await put(file, content); paths.push(file) }
+    if (content !== initialFiles[file]) { await put(file, content); paths.push(file) }
   }
   for (const [file, content] of [
     [HELPER_FILES[0], await readFile(scriptPath)],
@@ -87,11 +88,11 @@ async function fixture(t, options = {}) {
   ]) await put(file, content)
   git('add', '.'); git('commit', '-qm', 'QQ website features'); git('branch', 'QQbot')
   git('checkout', '--detach', '-q', base)
-  let home = baseFiles['frontend/src/views/HomeView.vue'].replace('Base footer', 'Current upstream footer')
+  let home = initialFiles['frontend/src/views/HomeView.vue'].replace('Base footer', 'Current upstream footer')
   if (options.crlf) home = home.replaceAll('\n', '\r\n')
   await put('frontend/src/views/HomeView.vue', home)
-  await put('backend/internal/service/payment_order.go', baseFiles['backend/internal/service/payment_order.go'].replace('paymentGuard = true', 'paymentGuard = secureUpstreamDefault'))
-  const allPaths = [...new Set([...Object.keys(baseFiles), ...source.keys(), ...HELPER_FILES])]
+  await put('backend/internal/service/payment_order.go', initialFiles['backend/internal/service/payment_order.go'].replace('paymentGuard = true', 'paymentGuard = secureUpstreamDefault'))
+  const allPaths = [...new Set([...Object.keys(initialFiles), ...source.keys(), ...HELPER_FILES])]
   const snapshot = async () => new Map(await Promise.all(allPaths.map(async (file) => {
     try { return [file, (await readFile(path.join(root, file))).toString('hex')] } catch (error) { if (error.code !== 'ENOENT') throw error; return [file, null] }
   })))
@@ -172,12 +173,15 @@ test('rejects removal of a legacy bot capability', async (t) => {
   assert.throws(() => f.run(), /existing SetConcurrencyReader/); assert.deepEqual(await f.snapshot(), before)
 })
 
-test('workflow stages the source helper and verifies older layers before the website delta', async () => {
+test('workflow stages the maintained helper and verifies older layers before the website delta', async () => {
   const workflow = await readFile(new URL('../../.github/workflows/upstream-theme-sync.yml', import.meta.url), 'utf8')
   assert.ok(workflow.indexOf('Verify legacy overlays before QQ website integration') < workflow.indexOf('Apply QQ website integration'))
-  assert.match(workflow, /git show origin\/QQbot:scripts\/apply-qqbot-website\.mjs/)
+  assert.match(workflow, /cp "\$GITHUB_WORKSPACE\/scripts\/apply-qqbot-website\.mjs" "\$RUNNER_TEMP\/apply-qqbot-website\.mjs"/)
+  assert.match(workflow, /test "\$\(git rev-parse origin\/QQbot\)" = "\$QQBOT_SOURCE_SHA"/)
   assert.match(workflow, /git fetch --unshallow origin/)
   assert.match(workflow, /apply-qqbot-website\.mjs" --root .* --ref origin\/QQbot --check/)
+  assert.match(workflow, /cp "\$GITHUB_WORKSPACE\/scripts\/apply-qqbot-website\.mjs" "\$GENERATED_DIR\/scripts\/apply-qqbot-website\.mjs"/)
+  assert.match(workflow, /cp "\$GITHUB_WORKSPACE\/scripts\/__tests__\/qqbot-website-overlay\.test\.mjs" "\$GENERATED_DIR\/scripts\/__tests__\/qqbot-website-overlay\.test\.mjs"/)
 })
 
 const conflict = (ours, base, theirs) => ['<<<<<<< generated', ...ours, '||||||| base', ...base, '=======', ...theirs, '>>>>>>> QQbot'].join('\n')
@@ -259,4 +263,114 @@ test('deduplicates identical maintained QQ fields and routes after clean merges'
   assert.equal((result.match(/qqNotificationRepo/g) || []).length, 1)
   assert.match(result, /usageNotifications \*usageNotificationWorker/)
   assert.equal((await readFile(path.join(f.root, routeFile), 'utf8')).split('bot.GET("/balance-alerts",').length - 1, 1)
+})
+
+const balanceFile = 'backend/internal/service/balance_notify_service.go'
+const balanceWebsiteBase = `package service
+type BalanceNotifyService struct {
+\tnotificationEmailService *NotificationEmailService
+\tusageNotifications       *usageNotificationWorker
+}
+func (s *BalanceNotifyService) SetNotificationEmailService(notificationEmailService *NotificationEmailService) {
+\ts.notificationEmailService = notificationEmailService
+}
+func (s *BalanceNotifyService) canNotifyBalance(user *User) bool {
+\tif user == nil || s.emailService == nil || s.settingRepo == nil {
+\t\treturn false
+\t}
+\treturn user.BalanceNotifyEnabled
+}
+func (s *BalanceNotifyService) dispatchBalanceLowEmail(ctx context.Context, user *User, newBalance, threshold float64, rechargeURL string) {
+\tsiteName := s.getSiteName(ctx)
+\trecipients := s.collectBalanceNotifyRecipients(user)
+\ts.sendBalanceLowEmails(ctx, recipients, user.ID, user.Username, user.Email, newBalance, threshold, siteName, rechargeURL)
+}
+`
+const balanceWebsiteQueue = `\tif s.qqNotificationRepo != nil {
+\t\tqueueCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+\t\terr := s.qqNotificationRepo.EnqueueBalanceLow(queueCtx, user.ID, BalanceLowQQAlert{
+\t\t\tBalance:     newBalance,
+\t\t\tThreshold:   threshold,
+\t\t\tSiteName:    siteName,
+\t\t\tRechargeURL: rechargeURL,
+\t\t\tCreatedAt:   time.Now().UTC(),
+\t\t})
+\t\tcancel()
+\t\tif err != nil {
+\t\t\tslog.Error("failed to queue QQ low balance notification", "user_id", user.ID, "error", err)
+\t\t}
+\t}
+`
+const balanceWebsiteQQ = balanceWebsiteBase.replace(
+  '\tnotificationEmailService *NotificationEmailService\n',
+  '\tnotificationEmailService *NotificationEmailService\n\tqqNotificationRepo       BalanceNotifyQQRepository\n',
+).replace(
+  'func (s *BalanceNotifyService) canNotifyBalance',
+  'func (s *BalanceNotifyService) SetBalanceNotifyQQRepository(repo BalanceNotifyQQRepository) {\n\ts.qqNotificationRepo = repo\n}\nfunc (s *BalanceNotifyService) canNotifyBalance',
+).replace(
+  '\ts.notificationEmailService = notificationEmailService\n}\n',
+  '\ts.notificationEmailService = notificationEmailService\n}\n\n',
+).replace(
+  'user == nil || s.emailService == nil || s.settingRepo == nil',
+  'user == nil || s.settingRepo == nil || (s.emailService == nil && s.qqNotificationRepo == nil)',
+).replace(
+  '\trecipients := s.collectBalanceNotifyRecipients(user)\n',
+  '\trecipients := s.collectBalanceNotifyRecipients(user)\n' + balanceWebsiteQueue,
+).replace(
+  '\ts.sendBalanceLowEmails(ctx, recipients, user.ID, user.Username, user.Email, newBalance, threshold, siteName, rechargeURL)\n',
+  '\tif s.emailService != nil {\n\t\ts.sendBalanceLowEmails(ctx, recipients, user.ID, user.Username, user.Email, newBalance, threshold, siteName, rechargeURL)\n\t}\n',
+)
+const upstreamBalanceQQ = balanceWebsiteQQ.replaceAll('rechargeURL)', 'rechargeURL, deductionKey)').replace(
+  'rechargeURL string) {', 'rechargeURL, deductionKey string) {',
+) + `
+func (s *BalanceNotifyService) CheckBalanceAfterDeduction(ctx context.Context, user *User, oldBalance, cost float64) {
+\ts.CheckBalanceAfterDeductionWithKey(ctx, user, oldBalance, cost, "")
+}
+func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Context, user *User, oldBalance, cost float64, deductionKey string) {
+\tif s.durableBalanceNotifications != nil {
+\t\treturn
+\t}
+\ts.dispatchBalanceLowEmail(ctx, user, oldBalance-cost, 5, "", deductionKey)
+}
+`
+
+for (const crlf of [false, true]) {
+  test('preserves already-carried QQ balance features and upstream deduction identity' + (crlf ? ' with CRLF' : ''), async (t) => {
+    const f = await fixture(t, {
+      baseFiles: { [balanceFile]: balanceWebsiteBase },
+      alterSource: (source) => source.set(balanceFile, balanceWebsiteQQ),
+    })
+    const generated = crlf ? upstreamBalanceQQ.replaceAll('\n', '\r\n') : upstreamBalanceQQ
+    await f.put(balanceFile, generated)
+
+    f.run(); f.run('--check')
+
+    assert.equal(await readFile(path.join(f.root, balanceFile), 'utf8'), generated)
+    assert.match(await readFile(path.join(f.root, 'frontend/src/views/HomeView.vue'), 'utf8'), /QQ website home/)
+    const before = await f.snapshot(); f.run(); assert.deepEqual(await f.snapshot(), before)
+  })
+}
+
+test('rejects an additional source balance change instead of ignoring it', async (t) => {
+  const f = await fixture(t, {
+    baseFiles: { [balanceFile]: balanceWebsiteBase },
+    alterSource: (source) => source.set(balanceFile, balanceWebsiteQQ.replace('threshold, siteName, rechargeURL)', 'threshold, siteName, rechargeURL, unknownKey)')),
+  })
+  await f.put(balanceFile, upstreamBalanceQQ)
+  const before = await f.snapshot()
+
+  assert.throws(() => f.run(), /Three-way merge conflict/)
+  assert.deepEqual(await f.snapshot(), before)
+})
+
+test('requires every carried QQ balance feature before keeping the generated file', async (t) => {
+  const f = await fixture(t, {
+    baseFiles: { [balanceFile]: balanceWebsiteBase },
+    alterSource: (source) => source.set(balanceFile, balanceWebsiteQQ),
+  })
+  await f.put(balanceFile, upstreamBalanceQQ.replace(balanceWebsiteQueue, ''))
+  const before = await f.snapshot()
+
+  assert.throws(() => f.run(), /Three-way merge conflict/)
+  assert.deepEqual(await f.snapshot(), before)
 })

@@ -49,6 +49,26 @@ function currentText(root, file) {
   return existsSync(target) ? decode(readFileSync(target), file) : null
 }
 
+function alignDeductionGuard(file, ours, base, theirs) {
+  if (file !== 'backend/internal/service/balance_notify_service.go') return { base, theirs }
+  const guard = '\t// Production registers durable events in the balance transaction\'s trigger.\n' +
+    '\t// Keep the legacy path for integrations that do not attach durable storage.\n' +
+    '\tif s.reliabilityRepo != nil {\n\t\treturn\n\t}\n'
+  const wrapper = 'func (s *BalanceNotifyService) CheckBalanceAfterDeduction(ctx context.Context, user *User, oldBalance, cost float64) {\n'
+  const withKey = 'func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Context, user *User, oldBalance, cost float64, deductionKey string) {\n'
+  const start = ours.indexOf(wrapper), end = ours.indexOf(withKey, start)
+  if (start < 0 || end < 0) return { base, theirs }
+  const delegation = '\ts.CheckBalanceAfterDeductionWithKey(ctx, user, oldBalance, cost, "")\n}\n\n'
+  const between = ours.slice(start + wrapper.length, end)
+  const body = '\tif !s.canNotifyBalance(user) {\n'
+  if (!between.startsWith(delegation) || !/^(?:\/\/[^\n]*\n)+$/.test(between.slice(delegation.length)) ||
+      !base.includes(wrapper + body) || !theirs.includes(wrapper + guard + body)) return { base, theirs }
+  const prelude = ours.slice(start, end + withKey.length)
+  // Mirror the upstream wrapper split in both merge inputs. The durable guard
+  // then belongs to WithKey, including calls that bypass the legacy wrapper.
+  return { base: base.replace(wrapper, prelude), theirs: theirs.replace(wrapper, prelude) }
+}
+
 function mergeText(root, file, ours, base, theirs) {
   if (same(ours, theirs) || same(base, theirs)) return ours
   if (base === null) {
@@ -57,6 +77,9 @@ function mergeText(root, file, ours, base, theirs) {
   }
   if (ours === null || theirs === null) fail('Notification overlay cannot remove existing source: ' + file)
   if (same(ours, base)) return ours.includes('\r\n') ? normalize(theirs).replaceAll('\n', '\r\n') : theirs
+  const aligned = alignDeductionGuard(file, normalize(ours), normalize(base), normalize(theirs))
+  base = aligned.base
+  theirs = aligned.theirs
   const temp = mkdtempSync(path.join(os.tmpdir(), 'balance-notification-merge-'))
   try {
     const paths = ['generated', 'base', 'notification'].map((name) => path.join(temp, name))

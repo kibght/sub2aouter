@@ -611,9 +611,11 @@ jobs:
             git fetch origin "refs/heads/QQbot:refs/remotes/origin/QQbot"
           fi
           test "$(git rev-parse origin/QQbot)" = "$QQBOT_SOURCE_SHA"
-          git show origin/QQbot:scripts/apply-qqbot-website.mjs > "$RUNNER_TEMP/apply-qqbot-website.mjs"
+          cp "$GITHUB_WORKSPACE/scripts/apply-qqbot-website.mjs" "$RUNNER_TEMP/apply-qqbot-website.mjs"
           node "$RUNNER_TEMP/apply-qqbot-website.mjs" --root "$GENERATED_DIR" --ref origin/QQbot
           node "$RUNNER_TEMP/apply-qqbot-website.mjs" --root "$GENERATED_DIR" --ref origin/QQbot --check
+          cp "$GITHUB_WORKSPACE/scripts/apply-qqbot-website.mjs" "$GENERATED_DIR/scripts/apply-qqbot-website.mjs"
+          cp "$GITHUB_WORKSPACE/scripts/__tests__/qqbot-website-overlay.test.mjs" "$GENERATED_DIR/scripts/__tests__/qqbot-website-overlay.test.mjs"
 
       - name: Apply balance notification reliability integration
         if: env.SHOULD_PUBLISH == 'true'
