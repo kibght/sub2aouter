@@ -211,6 +211,25 @@ function composeProperties(block) {
   return output
 }
 
+function composeIgnoreAdditions(block) {
+  const nonempty = (lines) => lines.filter((line) => line.trim())
+  const expected = [
+    '.worktrees/',
+    '# Reviewed standalone QQ bot plugin regression tests',
+    '!integrations/qqbot/tests/',
+    '!integrations/qqbot/tests/**',
+    '/integrations/qqbot/**/__pycache__/',
+    '/integrations/qqbot/**/*.py[cod]',
+    '/integrations/qqbot/**/.pytest_cache/',
+  ]
+  if (JSON.stringify(nonempty(block.base)) !== JSON.stringify(['.worktrees/'])
+    || JSON.stringify(nonempty(block.ours)) !== JSON.stringify(['!docs/bot-personal-info.md'])
+    || JSON.stringify(nonempty(block.theirs)) !== JSON.stringify(expected)) {
+    fail('Unsupported .gitignore conflict: only reviewed bot additions may be composed')
+  }
+  return [...block.ours, ...block.theirs]
+}
+
 export function composeSharedConflicts(file, merged, context) {
   const lines = merged.split('\n'), output = []
   let index = 0, needsRouter = false
@@ -223,7 +242,8 @@ export function composeSharedConflicts(file, merged, context) {
       index++
     }
     let resolved
-    if (file === 'backend/cmd/server/wire_gen.go') resolved = composeGeneratedWire(block, context)
+    if (file === '.gitignore') resolved = composeIgnoreAdditions(block)
+    else if (file === 'backend/cmd/server/wire_gen.go') resolved = composeGeneratedWire(block, context)
     else if (file === 'backend/internal/handler/bot_handler.go') resolved = composeBotFields(block, context)
     else if (file === 'backend/internal/repository/wire.go') {
       if (block.base.some((line) => line.trim())) fail('Only additive repository providers can be composed')
@@ -283,6 +303,18 @@ function composeMaintainedFields(file, data) {
     }).join('\n')
   })
   return Buffer.from(updated, 'utf8')
+}
+
+export function migrateBotRoutePaths(file, value) {
+  if (value === null) return value
+  if (!/^(?:backend\/internal\/(?:server\/(?:routes\/bot(?:_lottery|_recharge)?(?:_test)?|middleware\/bot_auth_test)|handler\/bot(?:_handler|_personal_info)(?:_test)?)\.go|docs\/bot-(?:balance-alerts|personal-info)\.md)$/.test(file)) return value
+  const source = Buffer.isBuffer(value) ? text(value, file) : value
+  const migrated = source.replaceAll('/api/v1/bot/', '/api/v1/admin/bot/')
+    .replaceAll('/api/v1/bot-bindings/redeem', '/api/v1/admin/bot-bindings/redeem')
+    .replaceAll('"/bot/', '"/admin/bot/')
+    .replaceAll('Group("/bot"', 'Group("/admin/bot"')
+    .replaceAll('"/bot-bindings/redeem"', '"/admin/bot-bindings/redeem"')
+  return Buffer.isBuffer(value) ? Buffer.from(migrated, 'utf8') : migrated
 }
 
 function mergeText(root, file, ours, base, theirs) {
@@ -380,6 +412,7 @@ function requireMarker(value, expression, label) {
 export function verifyRequiredAnchors(read) {
   for (const file of ['bot.go', 'bot_lottery.go', 'bot_recharge.go']) {
     const routes = stripComments(read('backend/internal/server/routes/' + file))
+    requireMarker(routes, /bot\s*:=\s*v1\.Group\(\s*"\/admin\/bot"\s*\)/, 'administrator bot namespace in ' + file)
     const admin = routes.search(/bot\.Use\(\s*gin\.HandlerFunc\(\s*adminAuth\s*\)/)
     const binding = routes.indexOf('gin.HandlerFunc(botAuth)')
     const limit = routes.indexOf('panelRateLimiter.Global()')
@@ -389,7 +422,7 @@ export function verifyRequiredAnchors(read) {
   const routes = read('backend/internal/server/routes/bot.go')
   for (const endpoint of ['check-in', 'balance-alerts', 'personal-info']) requireMarker(routes, new RegExp('bot\\.(?:GET|POST)\\(\\s*"/' + endpoint + '"'), 'existing bot ' + endpoint + ' endpoint')
   requireMarker(routes, /bot\.GET\(\s*"\/personal-info"\s*,\s*panelRateLimiter\.Heavy\(\)/, 'personal-info heavy rate limit')
-  requireMarker(routes, /v1\.POST\(\s*"\/bot-bindings\/redeem"\s*,\s*gin\.HandlerFunc\(\s*adminAuth\s*\)/, 'binding redemption administrator authentication')
+  requireMarker(routes, /v1\.POST\(\s*"\/admin\/bot-bindings\/redeem"\s*,\s*gin\.HandlerFunc\(\s*adminAuth\s*\)/, 'binding redemption administrator authentication')
   const provider = read('backend/internal/handler/wire.go')
   for (const setter of ['SetCheckInService', 'SetBalanceNotifyQQRepository', 'SetConcurrencyReader']) requireMarker(provider, new RegExp('h\\.' + setter + '\\('), 'existing ' + setter)
   for (const [file, markers] of [
@@ -424,13 +457,24 @@ export function applyQQbotWebsite({ root, ref = 'origin/QQbot', check = false })
     if (!paths.has(file)) fail('Reviewed manifest omits a changed website file: ' + file)
   }
 
+  const carriedBase = manifest.carried_base_sha
+  if (carriedBase !== undefined) {
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(carriedBase) || carriedBase === manifest.base_sha || carriedBase === source
+      || git(root, ['merge-base', '--is-ancestor', manifest.base_sha, carriedBase], { accept: [0, 1] }).status !== 0
+      || git(root, ['merge-base', '--is-ancestor', carriedBase, source], { accept: [0, 1] }).status !== 0) fail('Reviewed carried_base_sha must be a source ancestor after the fixed manifest base')
+  }
+
   const planned = new Map()
   for (const file of paths) {
     const base = blob(root, manifest.base_sha, file)
     const theirs = blob(root, source, file)
     const ours = readTarget(root, file)
     if (theirs) assertNoEmbeddedSecret(theirs.data, file)
-    const merged = composeMaintainedFields(file, mergedFile(root, file, ours, base?.data ?? null, theirs?.data ?? null))
+    // Only files absent from the fixed base may use a reviewed earlier QQbot
+    // snapshot. Fresh upstream files still install from the full feature delta.
+    const carried = base === null && ours !== null && theirs !== null && carriedBase ? blob(root, carriedBase, file) : null
+    const inputs = [ours, base?.data ?? carried?.data ?? null, theirs?.data ?? null].map((value) => migrateBotRoutePaths(file, value))
+    const merged = composeMaintainedFields(file, mergedFile(root, file, ...inputs))
     planned.set(file, { data: merged, mode: theirs?.mode ?? base?.mode ?? 0o644, original: ours })
   }
   for (const file of HELPER_FILES) {
