@@ -161,7 +161,12 @@ function applyQQBalanceNotify() {
       '\t}\n'
     source = replaceRequired(source, anchor, anchor + addition, 'balance notification queue')
   }
-  const directSend = '\ts.sendBalanceLowEmails(ctx, recipients, user.ID, user.Username, user.Email, newBalance, threshold, siteName, rechargeURL)\n'
+  const directSends = [
+    '\ts.sendBalanceLowEmails(ctx, recipients, user.ID, user.Username, user.Email, newBalance, threshold, siteName, rechargeURL, deductionKey)\n',
+    '\ts.sendBalanceLowEmails(ctx, recipients, user.ID, user.Username, user.Email, newBalance, threshold, siteName, rechargeURL)\n',
+  ]
+  const directSend = directSends.find((call) => source.includes(call))
+  if (!directSend) throw new Error('unsupported balance notification email guard wiring')
   if (!source.includes('\t\t' + directSend.trimStart())) {
     source = replaceRequired(
       source,
