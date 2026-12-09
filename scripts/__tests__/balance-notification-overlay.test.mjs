@@ -92,6 +92,31 @@ test('unknown deduction delegation or durable guard changes refuse the whole not
 })
 
 for (const crlf of [false, true]) {
+  test('composes reordered QQ fields with durable delivery and upstream deduction identities' + (crlf ? ' with CRLF' : ''), async (t) => {
+    const qq = '\tqqNotificationRepo       BalanceNotifyQQRepository\n'
+    const usage = '\tusageNotifications       *usageNotificationWorker\n'
+    const durable = '\treliabilityRepo          BalanceNotificationRepository\n\treliability              *balanceNotificationWorker\n'
+    const service = (fields, deduction) => 'package service\n\ntype BalanceNotifyService struct {\n' + fields + '}\n\n' + deduction.slice('package service\n\n'.length)
+    const generated = service(usage + qq, keyedDeduction)
+    const expected = service(usage + qq + durable, keyedDeduction.replace(keyedSignature, keyedSignature + durableGuard))
+    const f = await fixture(t, {
+      crlf,
+      baseService: service(qq + usage, originalDeduction),
+      sourceService: service(qq + usage + durable, originalDeduction.replace(deductionSignature, deductionSignature + durableGuard)),
+      generatedService: generated,
+    })
+    assert.equal((await f.run()).changed, true)
+    const result = await readFile(path.join(f.root, servicePath), 'utf8')
+    assert.equal(result.replaceAll('\r\n', '\n'), expected)
+    if (crlf) assert.equal(result.replaceAll('\r\n', '').includes('\n'), false)
+    const before = await f.snapshot()
+    assert.equal((await f.run({ check: true })).changed, false)
+    assert.equal((await f.run()).changed, false)
+    assert.deepEqual(await f.snapshot(), before)
+  })
+}
+
+for (const crlf of [false, true]) {
   test('merges only the notification delta, preserves migrated QQ routes and upstream edits' + (crlf ? ' with CRLF' : ''), async (t) => {
     const f = await fixture(t, { crlf })
     assert.equal((await f.run()).changed, true)

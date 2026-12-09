@@ -69,6 +69,23 @@ function alignDeductionGuard(file, ours, base, theirs) {
   return { base: base.replace(wrapper, prelude), theirs: theirs.replace(wrapper, prelude) }
 }
 
+function alignQQFieldOrder(file, ours, base, theirs) {
+  if (file !== 'backend/internal/service/balance_notify_service.go') return { base, theirs }
+  const qq = '\tqqNotificationRepo       BalanceNotifyQQRepository\n'
+  const usage = '\tusageNotifications       *usageNotificationWorker\n'
+  const block = (value) => value.match(/^type BalanceNotifyService struct \{\n[^}]*\n}/m)?.[0]
+  const fields = [ours, base, theirs].map(block)
+  if (fields.some((value) => !value || value.split(qq).length !== 2 || value.split(usage).length !== 2) ||
+      !fields[0].includes(usage + qq) || !fields[1].includes(qq + usage) || !fields[2].includes(qq + usage)) return { base, theirs }
+  // The QQ overlay inserts its field after the worker; its reviewed source
+  // places it before the worker. Align only these identical adjacent fields
+  // so durable fields appended by the notification delta merge independently.
+  return {
+    base: base.replace(fields[1], fields[1].replace(qq + usage, usage + qq)),
+    theirs: theirs.replace(fields[2], fields[2].replace(qq + usage, usage + qq)),
+  }
+}
+
 function mergeText(root, file, ours, base, theirs) {
   if (same(ours, theirs) || same(base, theirs)) return ours
   if (base === null) {
@@ -77,7 +94,8 @@ function mergeText(root, file, ours, base, theirs) {
   }
   if (ours === null || theirs === null) fail('Notification overlay cannot remove existing source: ' + file)
   if (same(ours, base)) return ours.includes('\r\n') ? normalize(theirs).replaceAll('\n', '\r\n') : theirs
-  const aligned = alignDeductionGuard(file, normalize(ours), normalize(base), normalize(theirs))
+  const guardAligned = alignDeductionGuard(file, normalize(ours), normalize(base), normalize(theirs))
+  const aligned = alignQQFieldOrder(file, normalize(ours), guardAligned.base, guardAligned.theirs)
   base = aligned.base
   theirs = aligned.theirs
   const temp = mkdtempSync(path.join(os.tmpdir(), 'balance-notification-merge-'))
