@@ -357,24 +357,33 @@ function carriesQQBalanceDelta(ours, base, theirs) {
     '\t}',
     '',
   ].join('\n')
-  const send = '\ts.sendBalanceLowEmails(ctx, recipients, user.ID, user.Username, user.Email, newBalance, threshold, siteName, rechargeURL)\n'
-  const guarded = (call) => '\tif s.emailService != nil {\n\t' + call + '\t}\n'
-  const changes = [
+  const expectedSend = '\ts.sendBalanceLowEmails(ctx, recipients, user.ID, user.Username, user.Email, newBalance, threshold, siteName, rechargeURL)\n'
+  let expected = base
+  for (const [before, after] of [
     ['\tnotificationEmailService *NotificationEmailService\n', '\tnotificationEmailService *NotificationEmailService\n' + field],
     [setterAnchor, setterAnchor + setter],
     [oldGuard, newGuard],
     [queueAnchor, queueAnchor + queue],
-    [send, guarded(send)],
-  ]
-  let expected = base
-  for (const [before, after] of changes) {
+    [expectedSend, '\tif s.emailService != nil {\n\t' + expectedSend + '\t}\n'],
+  ]) {
     if (expected.split(before).length !== 2) return false
     expected = expected.replace(before, after)
   }
   if (expected !== theirs) return false
-  const current = [field, setter.trimStart(), newGuard, queue]
-  const delivery = [send, send.replace('rechargeURL)', 'rechargeURL, deductionKey)')]
-  return current.every((part) => ours.includes(part)) && delivery.some((call) => ours.includes(guarded(call)))
+
+  const hasQueue = ours.includes('s.qqNotificationRepo.EnqueueBalanceLow(')
+  const hasField = ours.includes(field)
+  const hasSetter = ours.includes(setter.trimStart())
+  const hasGuard = ours.includes(newGuard)
+  // The maintained generated tree must already carry the complete reviewed QQ
+  // capability. Refuse partial preservation so a missing queue or setter cannot
+  // be silently recreated from an older source snapshot.
+  if (!hasQueue || !hasField || !hasSetter || !hasGuard) return false
+  if (/if s\.emailService != nil \{\n\s+s\.sendBalanceLowEmails\(/.test(ours)) return ours
+  const sendPattern = /^(\s*)s\.sendBalanceLowEmails\(([^\n]+)\)$/m
+  const match = ours.match(sendPattern)
+  if (!match) return false
+  return ours.replace(match[0], `\tif s.emailService != nil {\n${match[1]}${match[0].trimStart()}\n\t}`)
 }
 
 function mergedFile(root, file, ours, base, theirs) {
