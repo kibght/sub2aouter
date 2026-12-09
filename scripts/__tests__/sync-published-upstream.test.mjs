@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 const scriptPath = fileURLToPath(new URL('../sync-published-upstream.mjs', import.meta.url))
 const CONTENT_MODERATION_CACHE_TEST = 'backend/internal/service/content_moderation_runtime_cache_test.go'
 const GROUP_DUPLICATE_TEST = 'frontend/src/views/admin/__tests__/GroupsView.duplicate.spec.ts'
+const GROK_PROVIDER_TEST = 'frontend/src/views/admin/__tests__/ChannelMonitorView.grok.spec.ts'
 
 function git(root, args, options = {}) {
   return execFileSync('git', args, {
@@ -190,6 +191,84 @@ test('sync preserves focused repository tests while carrying compatible upstream
   assert.equal(publishedBackend.match(/t\.Cleanup\(svc\.Stop\)/g)?.length, 2)
   assert.equal(publishedBackend.match(/repository-specific assertion/g)?.length, 2)
   assert.equal(publishedGroups, focusedGroupsTest.trim())
+})
+
+const grokProviderTest = [
+  "vi.mock('@/utils/featureFlags', () => ({",
+  '  isChannelMonitorV1Mode: () => true,',
+  '  isChannelMonitorV2Mode: () => false,',
+  "  getChannelMonitorMode: () => 'v1' as const,",
+  '}))',
+  '',
+  "it('offers Grok in the responsive provider grid', () => {",
+  '  expect(PROVIDERS).toContain(PROVIDER_GROK)',
+  '  const providerButtons = wrapper.findAll(\'[data-testid^="monitor-provider-"]\')',
+  '  expect(providerButtons).toHaveLength(10)',
+  '})',
+  '',
+].join('\n')
+const expandedGrokProviderTest = grokProviderTest.replace(
+  '  const providerButtons =',
+  '  // Provider grid mirrors the full backend oneof list (migration 239 CHECK):\n' +
+  '  // openai/anthropic/gemini/grok/antigravity/kimi/zhipu/deepseek/minimax/\n' +
+  '  // opencode_go/ollama_cloud.\n' +
+  '  const providerButtons =',
+).replace('toHaveLength(10)', 'toHaveLength(11)')
+
+for (const { name, blankLine, newline } of [
+  { name: 'LF', blankLine: '', newline: '\n' },
+  { name: 'LF with the repository blank line', blankLine: '\n', newline: '\n' },
+  { name: 'CRLF with the repository blank line', blankLine: '\n', newline: '\r\n' },
+]) {
+  test(`sync preserves the dynamic Grok provider count and new upstream provider coverage (${name})`, async (t) => {
+    const customized = grokProviderTest.replace(
+      'toHaveLength(10)\n',
+      `toHaveLength(PROVIDERS.length)\n${blankLine}`,
+    ).replaceAll('\n', newline)
+    const data = await fixture(t, {
+      initialTag: 'v1.0.0',
+      baseFiles: {
+        '.gitattributes': `${GROK_PROVIDER_TEST} -text\n`,
+        [GROK_PROVIDER_TEST]: grokProviderTest,
+      },
+      localFiles: { [GROK_PROVIDER_TEST]: customized },
+      upstreamFiles: { [GROK_PROVIDER_TEST]: expandedGrokProviderTest },
+    })
+
+    const result = sync(data)
+
+    assert.equal(result.status, 0, result.stderr)
+    const main = `--git-dir=${data.origin}`
+    assert.equal(
+      git(data.root, [main, 'show', `main:${GROK_PROVIDER_TEST}`]),
+      expandedGrokProviderTest.replace('toHaveLength(11)', 'toHaveLength(PROVIDERS.length)').trim(),
+    )
+    assert.equal(git(data.root, [main, 'show', 'main:.apophis-repository-upstream-sha']), data.upstreamSha)
+  })
+}
+
+test('sync rejects extra Grok provider test edits without advancing main or markers', async (t) => {
+  const customized = grokProviderTest.replace(
+    '  expect(providerButtons).toHaveLength(10)',
+    '  expect(providerButtons).toHaveLength(PROVIDERS.length)\n  expect(providerButtons[0].classes()).toContain("repository-only")',
+  )
+  const data = await fixture(t, {
+    initialTag: 'v1.0.0',
+    baseFiles: { [GROK_PROVIDER_TEST]: grokProviderTest },
+    localFiles: { [GROK_PROVIDER_TEST]: customized },
+    upstreamFiles: { [GROK_PROVIDER_TEST]: expandedGrokProviderTest },
+  })
+  const main = `--git-dir=${data.origin}`
+  const before = git(data.root, [main, 'rev-parse', 'main'])
+
+  const result = sync(data)
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /git apply --3way --index failed/)
+  assert.equal(git(data.root, [main, 'rev-parse', 'main']), before)
+  assert.equal(git(data.root, [main, 'show', `main:${GROK_PROVIDER_TEST}`]), customized.trim())
+  assert.equal(spawnSync('git', [main, 'show', 'main:.apophis-repository-upstream-tag']).status, 128)
+  await assert.rejects(readFile(path.join(data.repository, '.apophis-repository-upstream-tag')), { code: 'ENOENT' })
 })
 
 test('sync preserves customized Dockerfiles when the upstream Go image update is already applied', async (t) => {

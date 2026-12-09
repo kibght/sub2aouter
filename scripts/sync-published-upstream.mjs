@@ -37,7 +37,8 @@ const GO_IMAGE_SOURCE_PATHS = ['Dockerfile', 'backend/Dockerfile', 'deploy/Docke
 const GO_IMAGE_PATTERN = /\bgolang:\d+\.\d+\.\d+-alpine(?=[\s"']|$)/g
 const CONTENT_MODERATION_CACHE_TEST = 'backend/internal/service/content_moderation_runtime_cache_test.go'
 const GROUP_DUPLICATE_TEST = 'frontend/src/views/admin/__tests__/GroupsView.duplicate.spec.ts'
-const KNOWN_UPSTREAM_TEST_CONFLICTS = new Set([CONTENT_MODERATION_CACHE_TEST, GROUP_DUPLICATE_TEST])
+const CHANNEL_MONITOR_GROK_TEST = 'frontend/src/views/admin/__tests__/ChannelMonitorView.grok.spec.ts'
+const KNOWN_UPSTREAM_TEST_CONFLICTS = new Set([CONTENT_MODERATION_CACHE_TEST, GROUP_DUPLICATE_TEST, CHANNEL_MONITOR_GROK_TEST])
 
 function runGit(args, { input, quiet = false, allowFailure = false } = {}) {
   const result = spawnSync('git', args, {
@@ -189,6 +190,18 @@ async function resolveKnownUpstreamTestConflicts(conflicts, baseSha, upstreamSha
       }
       const currentText = await readFile(path.join(ROOT, file), 'utf8')
       await writeFile(path.join(ROOT, file), addContentModerationTestCleanup(currentText), 'utf8')
+    } else if (file === CHANNEL_MONITOR_GROK_TEST) {
+      const previousAssertion = 'expect(providerButtons).toHaveLength(10)'
+      const updatedAssertion = 'expect(providerButtons).toHaveLength(11)'
+      const dynamicAssertion = 'expect(providerButtons).toHaveLength(PROVIDERS.length)'
+      const currentText = await readFile(path.join(ROOT, file), 'utf8')
+      const expectedCurrent = baseText.replace(previousAssertion, dynamicAssertion)
+      const expectedWithSpacing = expectedCurrent.replace(`${dynamicAssertion}\n`, `${dynamicAssertion}\n\n`)
+      if (!baseText.includes(previousAssertion) || !upstreamText.includes(updatedAssertion) ||
+          (!sameSource(currentText, expectedCurrent) && !sameSource(currentText, expectedWithSpacing))) {
+        throw new Error(`Unexpected upstream test change in ${file}.`)
+      }
+      await writeFile(path.join(ROOT, file), upstreamText.replace(updatedAssertion, dynamicAssertion), 'utf8')
     } else {
       const previousAssertion = 'enabled: true, account_ids: [5], fallback_to_scheduler: true'
       const updatedAssertion = `${previousAssertion}, keep_hidden_auto_modes: false`
