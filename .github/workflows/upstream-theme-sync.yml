@@ -1023,6 +1023,8 @@ jobs:
         id: repository_sync
         env:
           UPSTREAM_RELEASE_TAG: ${{ steps.upstream_release.outputs.tag }}
+          # The incoming release may require a newer Go than the checkout.
+          GOTOOLCHAIN: auto
         shell: bash
         run: |
           set -euo pipefail
