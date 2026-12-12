@@ -271,28 +271,51 @@ test('sync rejects extra Grok provider test edits without advancing main or mark
   await assert.rejects(readFile(path.join(data.repository, '.apophis-repository-upstream-tag')), { code: 'ENOENT' })
 })
 
-test('sync preserves customized Dockerfiles when the upstream Go image update is already applied', async (t) => {
-  const dockerfiles = ['Dockerfile', 'backend/Dockerfile', 'deploy/Dockerfile']
-  const base = 'ARG NODE_IMAGE=node:24-alpine\nARG GOLANG_IMAGE=golang:1.27.3-alpine\nARG ALPINE_IMAGE=alpine:3.21\n\nFROM ${GOLANG_IMAGE} AS backend-builder\nRUN echo base\n'
-  const upstream = base.replace('golang:1.27.3-alpine', 'golang:1.27.4-alpine')
-  const customized = upstream.replace('ARG GOLANG_IMAGE=', 'ARG BUN_IMAGE=oven/bun:1.3.13\nARG GOLANG_IMAGE=')
-  const files = (contents) => Object.fromEntries(dockerfiles.map((file) => [file, contents]))
+for (const alreadyApplied of [false, true]) {
+  test(`sync preserves customized Dockerfiles when the upstream Go image update is ${alreadyApplied ? 'already applied' : 'pending'}`, async (t) => {
+    const dockerfiles = ['Dockerfile', 'backend/Dockerfile', 'deploy/Dockerfile']
+    const base = 'ARG NODE_IMAGE=node:24-alpine\nARG GOLANG_IMAGE=golang:1.27.3-alpine\nARG ALPINE_IMAGE=alpine:3.21\n\nFROM ${GOLANG_IMAGE} AS backend-builder\nRUN echo base\n'
+    const upstream = base.replace('golang:1.27.3-alpine', 'golang:1.27.4-alpine')
+    const customize = (source) => source.replace('ARG GOLANG_IMAGE=', 'ARG BUN_IMAGE=oven/bun:1.3.13\nARG GOLANG_IMAGE=')
+    const customized = customize(alreadyApplied ? upstream : base)
+    const files = (contents) => Object.fromEntries(dockerfiles.map((file) => [file, contents]))
+    const data = await fixture(t, {
+      initialTag: 'v1.0.0',
+      baseFiles: files(base),
+      localFiles: files(customized),
+      upstreamFiles: files(upstream),
+    })
+
+    const result = sync(data)
+
+    assert.equal(result.status, 0, result.stderr)
+    for (const file of dockerfiles) {
+      const published = execFileSync('git', [`--git-dir=${data.origin}`, 'show', `main:${file}`])
+      assert.deepEqual(published, Buffer.from(customize(upstream)))
+    }
+    assert.equal(git(data.root, [`--git-dir=${data.origin}`, 'show', 'main:upstream-only.txt']), 'release 1.0.1')
+    assert.equal(git(data.root, [`--git-dir=${data.origin}`, 'show', 'main:.apophis-repository-upstream-sha']), data.upstreamSha)
+  })
+}
+
+test('sync rejects a conflicting repository Go image version without advancing main or markers', async (t) => {
+  const base = 'ARG GOLANG_IMAGE=golang:1.27.3-alpine\n'
+  const customized = 'ARG BUN_IMAGE=oven/bun:1.3.13\nARG GOLANG_IMAGE=golang:1.27.5-alpine\n'
   const data = await fixture(t, {
     initialTag: 'v1.0.0',
-    baseFiles: files(base),
-    localFiles: files(customized),
-    upstreamFiles: files(upstream),
+    baseFiles: { Dockerfile: base },
+    localFiles: { Dockerfile: customized },
+    upstreamFiles: { Dockerfile: base.replace('1.27.3', '1.27.4') },
   })
+  const main = `--git-dir=${data.origin}`
+  const before = git(data.root, [main, 'rev-parse', 'main'])
 
   const result = sync(data)
 
-  assert.equal(result.status, 0, result.stderr)
-  for (const file of dockerfiles) {
-    const published = execFileSync('git', [`--git-dir=${data.origin}`, 'show', `main:${file}`])
-    assert.deepEqual(published, Buffer.from(customized))
-  }
-  assert.equal(git(data.root, [`--git-dir=${data.origin}`, 'show', 'main:upstream-only.txt']), 'release 1.0.1')
-  assert.equal(git(data.root, [`--git-dir=${data.origin}`, 'show', 'main:.apophis-repository-upstream-sha']), data.upstreamSha)
+  assert.notEqual(result.status, 0)
+  assert.equal(git(data.root, [main, 'rev-parse', 'main']), before)
+  assert.equal(git(data.root, [main, 'show', 'main:Dockerfile']), customized.trim())
+  await assert.rejects(readFile(path.join(data.repository, '.apophis-repository-upstream-tag')), { code: 'ENOENT' })
 })
 
 test('sync rejects real Dockerfile command conflicts alongside an already applied Go image update', async (t) => {
