@@ -53,6 +53,98 @@ test('contract binds concrete Canvas notes to the writer and restricted source-r
   }
 })
 
+test('manual upstream synchronization requires the awaited Canvas updater without a recursive dispatch', async () => {
+  const workflowPath = '.github/workflows/upstream-theme-sync.yml'
+  for (const [marker, replacement] of [
+    ['uses: ./.github/workflows/infinite-canvas-upstream-sync.yml', 'uses: ./.github/workflows/backend-ci.yml'],
+    ['skip_release_dispatch: true', 'skip_release_dispatch: false'],
+    ['inputs.repository_release != true && inputs.scheduled_round != true', 'inputs.repository_release != true'],
+    ['inputs.repository_release != true && inputs.scheduled_round != true', 'inputs.scheduled_round != true'],
+  ]) {
+    const files = await loadContractFiles()
+    const source = files.get(workflowPath)
+    const changed = source.replace(marker, replacement)
+    assert.notEqual(changed, source, `Mutation must change the workflow: ${marker}`)
+    files.set(workflowPath, changed)
+    const violations = await verifyReleasePipelineContract('.', { readText: readerFor(files) })
+    assert.ok(violations.some((entry) => entry.code === 'sync.canvas_entry'), marker)
+  }
+})
+
+test('Sub2 source sync cannot bypass failed or missing Canvas prerequisites', async () => {
+  const workflowPath = '.github/workflows/upstream-theme-sync.yml'
+  for (const [marker, replacement] of [
+    ['needs: sync-canvas', 'needs: []'],
+    ["needs.sync-canvas.result == 'success' ||", "needs.sync-canvas.result == 'failure' ||"],
+    ["inputs.scheduled_round == true && needs.sync-canvas.result == 'skipped'", "needs.sync-canvas.result == 'skipped'"],
+    ["!cancelled() && inputs.repository_release != true && (needs.sync-canvas.result", "inputs.repository_release != true && (needs.sync-canvas.result"],
+  ]) {
+    const files = await loadContractFiles()
+    const source = files.get(workflowPath)
+    const changed = source.replace(marker, replacement)
+    assert.notEqual(changed, source, `Mutation must change the workflow: ${marker}`)
+    files.set(workflowPath, changed)
+    const violations = await verifyReleasePipelineContract('.', { readText: readerFor(files) })
+    assert.ok(violations.some((entry) => entry.code === 'sync.canvas_gate'), marker)
+  }
+})
+
+test('the upstream caller must grant permission for Canvas pull requests', async () => {
+  const files = await loadContractFiles()
+  const workflowPath = '.github/workflows/upstream-theme-sync.yml'
+  const source = files.get(workflowPath)
+  const changed = source.replace('  pull-requests: write', '  pull-requests: read')
+  assert.notEqual(changed, source)
+  files.set(workflowPath, changed)
+  const violations = await verifyReleasePipelineContract('.', { readText: readerFor(files) })
+  assert.ok(violations.some((entry) => entry.code === 'sync.canvas_permissions'))
+})
+
+test('the reusable Canvas suppression input must preserve boolean and standalone defaults', async () => {
+  const workflowPath = '.github/workflows/infinite-canvas-upstream-sync.yml'
+  for (const [marker, replacement] of [
+    ['        type: boolean', '        type: string'],
+    ['        default: false', '        default: true'],
+    ['  workflow_call:', '  disabled_workflow_call:'],
+  ]) {
+    const files = await loadContractFiles()
+    const source = files.get(workflowPath)
+    const changed = source.replace(marker, replacement)
+    assert.notEqual(changed, source, `Mutation must change the workflow: ${marker}`)
+    files.set(workflowPath, changed)
+    const violations = await verifyReleasePipelineContract('.', { readText: readerFor(files) })
+    assert.ok(violations.some((entry) => entry.code === 'canvas_sync.reusable'), marker)
+  }
+})
+
+test('nested Canvas execution must suppress the dispatch back to its waiting upstream caller', async () => {
+  const files = await loadContractFiles()
+  const workflowPath = '.github/workflows/infinite-canvas-upstream-sync.yml'
+  const source = files.get(workflowPath)
+  const changed = source.replace('inputs.skip_release_dispatch != true', 'true')
+  assert.notEqual(changed, source)
+  files.set(workflowPath, changed)
+  const violations = await verifyReleasePipelineContract('.', { readText: readerFor(files) })
+  assert.ok(violations.some((entry) => entry.code === 'canvas_sync.no_recursive_dispatch'))
+})
+
+test('Canvas prerequisite failures must remain visible in the unified summary and alert', async () => {
+  const workflowPath = '.github/workflows/upstream-theme-sync.yml'
+  for (const [marker, replacement] of [
+    ['CANVAS_SYNC_RESULT: ${{ needs.sync-canvas.result }}', 'CANVAS_SYNC_RESULT: skipped'],
+    ["needs.sync-canvas.result == 'failure'", "needs.sync-canvas.result == 'success'"],
+    ['canvas=${{ needs.sync-canvas.result }}', 'canvas=unknown'],
+  ]) {
+    const files = await loadContractFiles()
+    const source = files.get(workflowPath)
+    const changed = source.replace(marker, replacement)
+    assert.notEqual(changed, source, `Mutation must change the workflow: ${marker}`)
+    files.set(workflowPath, changed)
+    const violations = await verifyReleasePipelineContract('.', { readText: readerFor(files) })
+    assert.ok(violations.some((entry) => entry.code === 'sync.canvas_observability'), marker)
+  }
+})
+
 test('contract requires the permanent notification overlay and feature revision release gates', async () => {
   const workflowPath = '.github/workflows/upstream-theme-sync.yml'
   for (const [marker, replacement, code] of [

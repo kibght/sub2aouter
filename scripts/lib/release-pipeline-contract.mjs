@@ -56,6 +56,25 @@ function hasPattern(text, pattern) {
   return pattern.test(text)
 }
 
+function indentedBlock(text, key, indentation) {
+  const lines = text.split(/\r?\n/)
+  const prefix = ' '.repeat(indentation)
+  const start = lines.indexOf(`${prefix}${key}:`)
+  if (start < 0) return ''
+  let end = start + 1
+  while (end < lines.length) {
+    const line = lines[end]
+    if (line.trim() && line.search(/\S/) <= indentation) break
+    end++
+  }
+  return lines.slice(start, end).join('\n')
+}
+
+function hasJobDependency(job, dependency) {
+  const needs = job.match(/^    needs:\s*(.+)$/m)?.[1] || ''
+  return needs.replace(/[\[\]]/g, '').split(',').map((name) => name.trim()).includes(dependency)
+}
+
 function hasOrderedMarkers(text, markers) {
   let cursor = -1
   for (const marker of markers) {
@@ -166,6 +185,23 @@ export async function verifyReleasePipelineContract(root = '.', options = {}) {
   const workflowRestore = files.get(workflowRestorePath) || ''
   check('sync.no_push_release', syncPath, !sync.includes('\n  push:') && hasPattern(sync, /\non:\n  workflow_dispatch:/), 'Repository pushes must never publish a themed release automatically.')
   check('sync.coordinated_round', syncPath, !sync.includes('  schedule:') && sync.includes('scheduled_round:') && sync.includes('SCHEDULED_ROUND'), 'Theme sync must be dispatched by the single hourly coordinator.')
+  const canvasEntry = indentedBlock(sync, 'sync-canvas', 2)
+  const repositoryCodeSync = indentedBlock(sync, 'sync-repository-code', 2)
+  check('sync.canvas_entry', syncPath,
+    canvasEntry.includes('if: ${{ inputs.repository_release != true && inputs.scheduled_round != true }}') &&
+    canvasEntry.includes('uses: ./.github/workflows/infinite-canvas-upstream-sync.yml') &&
+    canvasEntry.includes('skip_release_dispatch: true') &&
+    canvasEntry.includes('secrets: inherit') &&
+    !canvasEntry.includes('continue-on-error:'),
+    'Manual upstream sync must await the reusable Canvas updater without repeating coordinated or repository-only rounds.')
+  check('sync.canvas_permissions', syncPath,
+    hasPattern(indentedBlock(sync, 'permissions', 0), /^  pull-requests: write$/m),
+    'The upstream workflow must grant the pull request permission required by its reusable Canvas updater.')
+  check('sync.canvas_gate', syncPath,
+    hasJobDependency(repositoryCodeSync, 'sync-canvas') &&
+    repositoryCodeSync.includes("if: ${{ !cancelled() && inputs.repository_release != true && (needs.sync-canvas.result == 'success' || (inputs.scheduled_round == true && needs.sync-canvas.result == 'skipped')) }}") &&
+    !repositoryCodeSync.includes('continue-on-error:'),
+    'Sub2 source synchronization must wait for Canvas success and allow a skipped Canvas job only in a coordinated round.')
   check('sync.upstream', syncPath, sync.includes('https://github.com/Wei-Shaw/sub2api.git'), 'Sync must fetch the canonical upstream repository.')
   const releaseCliPath = 'scripts/resolve-github-release.mjs'
   const releaseCli = files.get(releaseCliPath) || ''
@@ -351,7 +387,9 @@ export async function verifyReleasePipelineContract(root = '.', options = {}) {
   check('sync.latest_promotion', syncPath,
     sync.includes('promote-latest:') &&
     sync.includes('needs: [sync-build-publish, binary-release]') &&
-    sync.includes('needs: [sync-build-publish, binary-release, promote-latest, sync-repository-code]') &&
+    ['sync-build-publish', 'binary-release', 'promote-latest', 'sync-repository-code', 'sync-canvas'].every(
+      (dependency) => hasJobDependency(indentedBlock(sync, 'summary', 2), dependency),
+    ) &&
     sync.includes("needs.binary-release.result == 'success'") &&
     sync.includes('needs.sync-build-publish.outputs.should_promote_latest') &&
     latestPushIndex > promoteLatestIndex &&
@@ -389,6 +427,30 @@ export async function verifyReleasePipelineContract(root = '.', options = {}) {
   const canvasSync = files.get(canvasSyncPath) || ''
   const canvasScriptPath = 'scripts/sync-infinite-canvas.mjs'
   const canvasScript = files.get(canvasScriptPath) || ''
+  const canvasCall = indentedBlock(canvasSync, 'workflow_call', 2)
+  const skipCanvasDispatch = indentedBlock(canvasCall, 'skip_release_dispatch', 6)
+  const canvasReleaseDispatch = indentedBlock(canvasSync, 'dispatch-release', 2)
+  check('canvas_sync.reusable', canvasSyncPath,
+    hasPattern(skipCanvasDispatch, /^        type: boolean$/m) &&
+    hasPattern(skipCanvasDispatch, /^        default: false$/m),
+    'The reusable Canvas workflow must expose a boolean dispatch suppression input that keeps standalone rounds enabled by default.')
+  check('canvas_sync.no_recursive_dispatch', canvasSyncPath,
+    canvasReleaseDispatch.includes('inputs.skip_release_dispatch != true') &&
+    canvasReleaseDispatch.includes("needs.update.result == 'success'") &&
+    canvasReleaseDispatch.includes("needs.update.outputs.changed == 'false'") &&
+    canvasReleaseDispatch.includes("needs.full-ci.result == 'success'") &&
+    canvasReleaseDispatch.includes("needs.merge.result == 'success'") &&
+    !canvasReleaseDispatch.includes("github.event_name == 'workflow_call'"),
+    'An upstream-invoked Canvas update must suppress its return dispatch while standalone rounds retain the full success gate.')
+  const syncSummary = indentedBlock(sync, 'summary', 2)
+  const syncAlert = indentedBlock(sync, 'alert-failure', 2)
+  check('sync.canvas_observability', syncPath,
+    hasJobDependency(syncSummary, 'sync-canvas') &&
+    syncSummary.includes('CANVAS_SYNC_RESULT: ${{ needs.sync-canvas.result }}') &&
+    hasJobDependency(syncAlert, 'sync-canvas') &&
+    syncAlert.includes("needs.sync-canvas.result == 'failure'") &&
+    syncAlert.includes('canvas=${{ needs.sync-canvas.result }}'),
+    'The unified upstream summary and failure alert must report the Canvas synchronization result.')
   check('canvas_sync.schedule', canvasSyncPath, hasPattern(canvasSync, /cron:\s*'17 \* \* \* \*'/), 'The unified upstream coordinator must run hourly off the load boundary.')
   check('canvas_sync.release_metadata', canvasSyncPath,
     canvasSync.includes('CANVAS_REPOSITORY: basketikun/infinite-canvas') &&
