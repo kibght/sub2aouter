@@ -6,7 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { ALLOWED_PATHS, composeUsageSettingsText, replaceOrInsertBlock } from '../apply-bot-checkin-rewards.mjs'
+import { ALLOWED_PATHS, composeReviewedCheckInConflicts, composeUsageSettingsText, replaceOrInsertBlock } from '../apply-bot-checkin-rewards.mjs'
 
 const scriptPath = fileURLToPath(new URL('../apply-bot-checkin-rewards.mjs', import.meta.url))
 const migrationPath = 'backend/migrations/250_bot_checkins.sql'
@@ -187,4 +187,34 @@ test('updates existing response and check-in blocks once when reapplying a newer
   assert.equal(target.match(/type botCheckInResponse/g).length, 1)
   assert.equal(target.match(/func \(h \*BotHandler\) CheckIn/g).length, 1)
   assert.equal(compose(target), target)
+})
+
+
+test('resolves reviewed conflict blocks while preserving automatic merges and line endings', () => {
+  const ours = 'reviewed target\n'
+  const theirs = 'reviewed source\n'
+  const conflicted = 'automatic prefix\n<<<<<<< ours\nold value\n=======\nnew value\n>>>>>>> theirs\nautomatic suffix\n'
+  const expected = 'automatic prefix\nnew value\nautomatic suffix\n'
+  assert.equal(composeReviewedCheckInConflicts(ours, theirs, conflicted, ours, theirs), expected)
+  assert.equal(composeReviewedCheckInConflicts(ours.replaceAll('\n', '\r\n'), theirs, conflicted, ours, theirs), expected.replaceAll('\n', '\r\n'))
+})
+
+test('requires both reviewed snapshots before resolving a carried conflict', () => {
+  const conflicted = '<<<<<<< ours\nold\n=======\nnew\n>>>>>>> theirs\n'
+  assert.throws(() => composeReviewedCheckInConflicts('changed target', 'source', conflicted, 'target', 'source'), /snapshot does not match/)
+  assert.throws(() => composeReviewedCheckInConflicts('target', 'changed source', conflicted, 'target', 'source'), /snapshot does not match/)
+})
+
+test('rejects missing, partial, duplicate, nested and diff3 conflict markers', () => {
+  const invalid = [
+    'no conflict\n',
+    '<<<<<<< ours\nold\n=======\nnew\n',
+    '<<<<<<< ours\nold\n=======\n=======\nnew\n>>>>>>> theirs\n',
+    '<<<<<<< ours\n<<<<<<< ours\nold\n=======\nnew\n>>>>>>> theirs\n',
+    '<<<<<<< ours\nold\n||||||| base\nbase\n=======\nnew\n>>>>>>> theirs\n',
+    '<<<<<<< unexpected\nold\n=======\nnew\n>>>>>>> theirs\n',
+  ]
+  for (const conflicted of invalid) {
+    assert.throws(() => composeReviewedCheckInConflicts('target', 'source', conflicted, 'target', 'source'), /reviewed carried conflict/)
+  }
 })

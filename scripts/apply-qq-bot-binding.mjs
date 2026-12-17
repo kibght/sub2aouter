@@ -57,10 +57,13 @@ function applyQQWireGen() {
     'service.ProvideBalanceNotifyService(emailService, settingRepository, accountRepository, notificationEmailService, balanceNotifyQQRepository)',
     'balance notification service',
   )
+  const checkInArgument = source.includes('handler.ProvideBotHandler(botBindingService, botCheckInService,')
+    ? 'botCheckInService, '
+    : ''
   source = replaceRequired(
     source,
-    'handler.ProvideBotHandler(botBindingService, usageService, apiKeyService, userService)',
-    'handler.ProvideBotHandler(botBindingService, usageService, apiKeyService, userService, balanceNotifyQQRepository)',
+    `handler.ProvideBotHandler(botBindingService, ${checkInArgument}usageService, apiKeyService, userService)`,
+    `handler.ProvideBotHandler(botBindingService, ${checkInArgument}usageService, apiKeyService, userService, balanceNotifyQQRepository)`,
     'bot handler',
   )
   writeFileSync(filePath, source, 'utf8')
@@ -80,12 +83,21 @@ function ensureQQWireGenTest({ repair = true } = {}) {
 function applyQQHandlerWire() {
   const filePath = path.join(root, 'backend/internal/handler/wire.go')
   let source = readFileSync(filePath, 'utf8')
-  source = replaceRequired(
-    source,
-    '\tusers *service.UserService,\n) *BotHandler {\n\th := NewBotHandler(bindings, usage, apiKeys, users)\n\treturn h\n}',
-    '\tusers *service.UserService,\n\tqqBalanceNotifyRepo service.BalanceNotifyQQRepository,\n) *BotHandler {\n\th := NewBotHandler(bindings, usage, apiKeys, users)\n\th.SetBalanceNotifyQQRepository(qqBalanceNotifyRepo)\n\treturn h\n}',
+  const providers = source.match(/^func ProvideBotHandler\([\s\S]*?^\}/gm) || []
+  if (providers.length !== 1) throw new Error('unsupported bot handler provider wiring')
+  const original = providers[0]
+  const newline = original.includes('\r\n') ? '\r\n' : '\n'
+  const provider = original.replaceAll('\r\n', '\n')
+  const checkInSetter = provider.includes('\tcheckIn *service.BotCheckInService,\n')
+    ? '\th.SetCheckInService(checkIn)\n'
+    : ''
+  const updated = replaceRequired(
+    provider,
+    '\tusers *service.UserService,\n) *BotHandler {\n\th := NewBotHandler(bindings, usage, apiKeys, users)\n' + checkInSetter + '\treturn h\n}',
+    '\tusers *service.UserService,\n\tqqBalanceNotifyRepo service.BalanceNotifyQQRepository,\n) *BotHandler {\n\th := NewBotHandler(bindings, usage, apiKeys, users)\n' + checkInSetter + '\th.SetBalanceNotifyQQRepository(qqBalanceNotifyRepo)\n\treturn h\n}',
     'bot handler',
   )
+  source = source.replace(original, updated.replaceAll('\n', newline))
   writeFileSync(filePath, source, 'utf8')
 }
 

@@ -88,6 +88,75 @@ const PRESERVE_TARGET_PATHS = new Set([
   'backend/internal/service/wire.go',
   'backend/cmd/server/wire_gen.go',
 ])
+// This repository carried an earlier rewards snapshot before the configurable
+// usage source was replayed. Only the reviewed pair may resolve those overlaps;
+// other source revisions and generated changes keep the normal conflict gates.
+const REVIEWED_CARRIED_TARGET = '543ecd6de7f4163960c0878296b3157c96936383'
+const REVIEWED_CARRIED_SOURCE = 'c11e2c10c9508f79a76d390229d5f6c7b7cd63c1'
+const REVIEWED_CARRIED_PATHS = new Set([
+  'backend/internal/handler/admin/setting_handler.go',
+  'backend/internal/handler/admin/setting_handler_update.go',
+  'backend/internal/handler/dto/settings.go',
+  'backend/internal/repository/bot_checkin_repo.go',
+  'backend/internal/repository/bot_checkin_repo_test.go',
+  'backend/internal/server/api_contract_test.go',
+  'backend/internal/service/bot_checkin.go',
+  'backend/internal/service/bot_checkin_test.go',
+  'backend/internal/service/domain_constants.go',
+  'backend/internal/service/setting_parse.go',
+  'backend/internal/service/setting_service.go',
+  'backend/internal/service/setting_update.go',
+  'backend/internal/service/settings_view.go',
+  'frontend/src/api/admin/settings.ts',
+  'frontend/src/i18n/locales/en/admin/settings.ts',
+  'frontend/src/i18n/locales/zh/admin/settings.ts',
+  'frontend/src/views/admin/SettingsView.vue',
+  'frontend/src/views/admin/__tests__/SettingsView.spec.ts',
+])
+
+function composeReviewedCheckInConflicts(ours, theirs, conflicted, reviewedTarget, reviewedSource) {
+  const normalize = (text) => text.replaceAll('\r\n', '\n')
+  if (normalize(ours) !== normalize(reviewedTarget) || normalize(theirs) !== normalize(reviewedSource)) {
+    fail('reviewed carried snapshot does not match the generated or source file')
+  }
+  const output = []
+  let part = 'merged', count = 0
+  for (const line of normalize(conflicted).split('\n')) {
+    if (line === '<<<<<<< ours' && part === 'merged') { part = 'ours'; count++; continue }
+    if (line === '=======' && part === 'ours') { part = 'theirs'; continue }
+    if (line === '>>>>>>> theirs' && part === 'theirs') { part = 'merged'; continue }
+    if (/^(?:<{7}|={7}|>{7}|\|{7})/.test(line)) fail('unsupported reviewed carried conflict marker')
+    if (part !== 'ours') output.push(line)
+  }
+  if (!count || part !== 'merged') fail('incomplete reviewed carried conflict')
+  const result = output.join('\n')
+  return ours.includes('\r\n') ? result.replaceAll('\n', '\r\n') : result
+}
+
+function resolveReviewedCarriedConflicts(conflicts) {
+  if (git(['rev-parse', ref]).trim() !== REVIEWED_CARRIED_SOURCE) return conflicts
+  const updates = []
+  for (const file of conflicts) {
+    if (!REVIEWED_CARRIED_PATHS.has(file)) continue
+    const ours = sourceFile(':2', file)
+    const theirs = sourceFile(':3', file)
+    let reviewedTarget = sourceFile(REVIEWED_CARRIED_TARGET, file)
+    if (file === 'backend/internal/server/api_contract_test.go') {
+      // The preceding QQ overlay adds this independent profile contract field.
+      const anchor = '\t\t\t\t\t"balance_notify_extra_emails": null,\n'
+      const qqField = '\t\t\t\t\t"balance_notify_qq_enabled": false,\n'
+      if (ours.includes(qqField)) reviewedTarget = reviewedTarget.replace(anchor, anchor + qqField)
+    }
+    const content = composeReviewedCheckInConflicts(ours, theirs, readFileSync(path.join(root, file), 'utf8'), reviewedTarget, sourceFile(REVIEWED_CARRIED_SOURCE, file))
+    updates.push({ file, content })
+  }
+  // Validate every reviewed file before resolving any index entries.
+  for (const { file, content } of updates) writeTarget(file, content)
+  if (updates.length) git(['add', '--', ...updates.map(({ file }) => file)])
+  const resolved = new Set(updates.map(({ file }) => file))
+  return conflicts.filter((file) => !resolved.has(file))
+}
+
 const argv = process.argv.slice(2)
 const valueOf = (name, fallback) => {
   const index = argv.indexOf(name)
@@ -664,10 +733,11 @@ function main() {
       git(['add', '--all'])
       git(['apply', '--3way', '--whitespace=nowarn'], { input: patch })
     } catch (error) {
-      const conflicts = git(['diff', '--name-only', '--diff-filter=U'])
+      const unmerged = git(['diff', '--name-only', '--diff-filter=U'])
         .split(/\r?\n/)
         .map((file) => file.trim())
         .filter(Boolean)
+      const conflicts = resolveReviewedCarriedConflicts(unmerged)
       const expected = new Set([
         'backend/cmd/server/wire_gen.go',
         'backend/internal/handler/admin/setting_handler.go',
@@ -682,7 +752,7 @@ function main() {
         'backend/internal/service/setting_update.go',
         'backend/internal/service/wire.go',
       ])
-      if (conflicts.length === 0 || conflicts.some((file) => !expected.has(file))) {
+      if (unmerged.length === 0 || conflicts.some((file) => !expected.has(file))) {
         fail('cannot apply bot rewards patch' + (conflicts.length ? ' (conflicts: ' + conflicts.join(', ') + ')' : '') + ': ' + (error.stderr?.toString() || error.message))
       }
 
@@ -709,4 +779,4 @@ if (path.resolve(process.argv[1] || '') === scriptPath) {
   }
 }
 
-export { ALLOWED_PATHS, composeUsageSettingsText, replaceOrInsertBlock }
+export { ALLOWED_PATHS, composeUsageSettingsText, replaceOrInsertBlock, composeReviewedCheckInConflicts }

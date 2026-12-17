@@ -281,6 +281,8 @@ jobs:
           else
             git update-ref "$LATEST_RELEASE_REF" "$(git rev-parse origin/themed-release)"
           fi
+          MIGRATION_BASELINE_SHA="$(git rev-parse "${LATEST_RELEASE_REF}^{commit}")"
+          echo "MIGRATION_BASELINE_SHA=$MIGRATION_BASELINE_SHA" >> "$GITHUB_ENV"
           LATEST_RELEASE_UPSTREAM_SHA="$(git show "${LATEST_RELEASE_REF}:.apophis-upstream-sha" 2>/dev/null | tr -d '[:space:]' || true)"
           LATEST_RELEASE_UPSTREAM_TAG="$(git show "${LATEST_RELEASE_REF}:.apophis-upstream-release-tag" 2>/dev/null | tr -d '[:space:]' || true)"
           LATEST_RELEASE_UPSTREAM_ID="$(git show "${LATEST_RELEASE_REF}:.apophis-upstream-release-id" 2>/dev/null | tr -d '[:space:]' || true)"
@@ -554,6 +556,10 @@ jobs:
           node scripts/apply-sub2-infinite-canvas-integration.mjs --root "$GENERATED_DIR"
           node scripts/apply-infinite-canvas-patches.mjs --root "$GENERATED_DIR/integrations/infinite-canvas"
 
+      - name: Reconcile published migration filenames before feature overlays
+        if: env.SHOULD_PUBLISH == 'true'
+        run: node scripts/reconcile-published-migrations.mjs --root "$GENERATED_DIR" --baseline "$MIGRATION_BASELINE_SHA" --allow-missing
+
       - name: Fetch bot binding source branch
         if: env.SHOULD_PUBLISH == 'true'
         run: git fetch --depth=2 origin "refs/heads/feat/qq-bot-binding:refs/remotes/origin/feat/qq-bot-binding"
@@ -625,6 +631,10 @@ jobs:
           test "$(git rev-parse origin/fix/balance-notification-reliability)" = "$BALANCE_NOTIFICATION_SOURCE_SHA"
           node scripts/apply-balance-notification-reliability.mjs --root "$GENERATED_DIR" --ref origin/fix/balance-notification-reliability
           node scripts/apply-balance-notification-reliability.mjs --root "$GENERATED_DIR" --ref origin/fix/balance-notification-reliability --check
+
+      - name: Verify published migration identities
+        if: env.SHOULD_PUBLISH == 'true'
+        run: node scripts/reconcile-published-migrations.mjs --root "$GENERATED_DIR" --baseline "$MIGRATION_BASELINE_SHA" --check
 
       - name: Write unified release metadata
         if: env.SHOULD_PUBLISH == 'true'
