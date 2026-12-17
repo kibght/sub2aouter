@@ -21,6 +21,10 @@ jobs:
     timeout-minutes: 60
     outputs:
       changed: ${{ steps.upstream.outputs.changed }}
+      current_sha: ${{ steps.upstream.outputs.current_sha }}
+      latest_sha: ${{ steps.upstream.outputs.latest_sha }}
+      release_tag: ${{ steps.upstream.outputs.release_tag }}
+      version: ${{ steps.upstream.outputs.version }}
       update_sha: ${{ steps.update_branch.outputs.update_sha }}
       pr_number: ${{ steps.pull_request.outputs.pr_number }}
     env:
@@ -34,63 +38,15 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
-      - name: Read Infinite Canvas published release
-        id: canvas_release
+      - name: Check Infinite Canvas published release
+        id: upstream
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          RELEASE_JSON=/tmp/infinite-canvas-release.json
-          node scripts/resolve-github-release.mjs \
-            --repository "$CANVAS_REPOSITORY" \
-            --json-output "$RELEASE_JSON" \
+          node scripts/sync-infinite-canvas.mjs --root . --check \
             --github-output "$GITHUB_OUTPUT"
-          INFINITE_CANVAS_RELEASE_FOUND="$(jq -r '.found' "$RELEASE_JSON")"
-          INFINITE_CANVAS_RELEASE_TAG="$(jq -r '.tag' "$RELEASE_JSON")"
-          if [[ "$INFINITE_CANVAS_RELEASE_FOUND" == "false" ]]; then
-            echo "No published Infinite Canvas release; falling back to main."
-          fi
-          if [[ -n "$INFINITE_CANVAS_RELEASE_TAG" ]] && ! git check-ref-format "refs/tags/${INFINITE_CANVAS_RELEASE_TAG}"; then
-            echo "Invalid Infinite Canvas release tag: $INFINITE_CANVAS_RELEASE_TAG" >&2
-            exit 1
-          fi
-          printf 'INFINITE_CANVAS_RELEASE_TAG=%s\n' "$INFINITE_CANVAS_RELEASE_TAG" >> "$GITHUB_ENV"
-          echo "Infinite Canvas published release: ${INFINITE_CANVAS_RELEASE_TAG:-none}"
-
-      - name: Detect upstream update
-        id: upstream
-        env:
-          RELEASE_FOUND: ${{ steps.canvas_release.outputs.found }}
-          RELEASE_TAG: ${{ steps.canvas_release.outputs.tag }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          source scripts/ci/retry.sh
-          CURRENT_SHA="$(git rev-parse HEAD:integrations/infinite-canvas)"
-          if [[ "$RELEASE_FOUND" == "true" && -n "$RELEASE_TAG" ]]; then
-            retry_with_backoff 5 5 git -C integrations/infinite-canvas fetch --depth=1 origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
-            LATEST_SHA="$(git -C integrations/infinite-canvas rev-list -n 1 "refs/tags/${RELEASE_TAG}")"
-          else
-            retry_with_backoff 5 5 git -C integrations/infinite-canvas fetch --depth=1 origin main
-            LATEST_SHA="$(git -C integrations/infinite-canvas rev-parse FETCH_HEAD)"
-          fi
-          echo "current_sha=$CURRENT_SHA" >> "$GITHUB_OUTPUT"
-          echo "latest_sha=$LATEST_SHA" >> "$GITHUB_OUTPUT"
-          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          if [[ "$CURRENT_SHA" == "$LATEST_SHA" ]]; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "Infinite Canvas upstream is unchanged."
-          else
-            retry_with_backoff 5 5 git -C integrations/infinite-canvas fetch --depth=1000 origin main
-            if ! git -C integrations/infinite-canvas merge-base --is-ancestor "$CURRENT_SHA" "$LATEST_SHA"; then
-              echo "Refusing to downgrade or cross-grade Infinite Canvas: $CURRENT_SHA -> $LATEST_SHA" >&2
-              exit 1
-            fi
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            git -C integrations/infinite-canvas checkout --detach "$LATEST_SHA"
-            echo "Infinite Canvas update: $CURRENT_SHA -> $LATEST_SHA"
-          fi
 
       - name: Setup Bun
         if: steps.upstream.outputs.changed == 'true'
@@ -98,28 +54,24 @@ jobs:
         with:
           bun-version: 1.3.13
 
-      - name: Verify adapter against updated upstream
-        if: steps.upstream.outputs.changed == 'true'
-        env:
-          LATEST_SHA: ${{ steps.upstream.outputs.latest_sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          source scripts/ci/retry.sh
-          node scripts/apply-infinite-canvas-patches.mjs --root integrations/infinite-canvas
-          retry_with_backoff 3 10 node scripts/build-infinite-canvas.mjs --root integrations/infinite-canvas --install
-          node scripts/build-infinite-canvas.mjs --root integrations/infinite-canvas --typecheck --build
-          git -C integrations/infinite-canvas reset --hard "$LATEST_SHA"
-          git -C integrations/infinite-canvas clean -f -- web/src/lib/sub2-bridge.ts packages/workbench/src/lib/sub2-bridge.ts
-          test -z "$(git -C integrations/infinite-canvas status --short)"
-
       - name: Run integration contract tests
         if: steps.upstream.outputs.changed == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/apply-sub2-infinite-canvas-integration.mjs --root . --check
           node --test scripts/__tests__/infinite-canvas-integration.test.mjs scripts/__tests__/infinite-canvas-workflows.test.mjs
+
+      - name: Validate and apply pinned Infinite Canvas release
+        if: steps.upstream.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.upstream.outputs.release_tag }}
+          EXPECTED_SHA: ${{ steps.upstream.outputs.latest_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/sync-infinite-canvas.mjs --root . --apply \
+            --release-tag "$RELEASE_TAG" --expected-sha "$EXPECTED_SHA"
 
       - name: Create update branch
         id: update_branch
@@ -230,6 +182,10 @@ jobs:
         env:
           UPDATE_RESULT: ${{ needs.update.result }}
           CHANGED: ${{ needs.update.outputs.changed }}
+          CURRENT_SHA: ${{ needs.update.outputs.current_sha }}
+          LATEST_SHA: ${{ needs.update.outputs.latest_sha }}
+          RELEASE_TAG: ${{ needs.update.outputs.release_tag }}
+          CANVAS_VERSION: ${{ needs.update.outputs.version }}
           FULL_CI_RESULT: ${{ needs.full-ci.result }}
           MERGE_RESULT: ${{ needs.merge.result }}
           DISPATCH_RESULT: ${{ needs.dispatch-release.result }}
@@ -240,6 +196,9 @@ jobs:
             echo
             echo "- Update check: \`${UPDATE_RESULT}\`"
             echo "- Upstream changed: \`${CHANGED:-unknown}\`"
+            echo "- Published Canvas release: \`${RELEASE_TAG:-unknown}\`"
+            echo "- Canvas VERSION: \`${CANVAS_VERSION:-unknown}\`"
+            echo "- Canvas source: \`${CURRENT_SHA:-unknown}\` -> \`${LATEST_SHA:-unknown}\`"
             echo "- Full CI: \`${FULL_CI_RESULT}\`"
             echo "- Merge: \`${MERGE_RESULT}\`"
             echo "- Unified release dispatch: \`${DISPATCH_RESULT}\`"

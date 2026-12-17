@@ -5,6 +5,7 @@
 - Upstream license: AGPL-3.0
 - Build and typecheck both supported upstream layouts: `scripts/build-infinite-canvas.mjs`
 - Local integration patches: `scripts/apply-infinite-canvas-patches.mjs`
+- Standalone release synchronization: `scripts/sync-infinite-canvas.mjs` (`--check` or `--apply`)
 - Sub2 embedding integration: `scripts/apply-sub2-infinite-canvas-integration.mjs`
 - Deployment and upgrade guide: `docs/infinite-canvas.md`
 

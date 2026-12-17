@@ -458,13 +458,33 @@ test('contract requires fail-closed Canvas discovery and tested-head merge bindi
   files.set(
     path,
     files.get(path)
-      .replaceAll('steps.canvas_release.outputs.found', 'steps.canvas_release.outputs.disabled')
+      .replaceAll('steps.upstream.outputs.latest_sha', 'steps.upstream.outputs.disabled')
       .replaceAll('--match-head-commit "$UPDATE_SHA"', '--admin'),
   )
 
   const violations = await verifyReleasePipelineContract('.', { readText: readerFor(files) })
   assert.ok(violations.some((violation) => violation.code === 'canvas_sync.release_fail_closed'))
   assert.ok(violations.some((violation) => violation.code === 'canvas_sync.merge_identity'))
+})
+
+test('contract requires the standalone Canvas sync script in the generated snapshot', async () => {
+  assert.ok(RELEASE_PIPELINE_FILES.includes('scripts/sync-infinite-canvas.mjs'))
+  const files = await loadContractFiles()
+  const path = '.github/workflows/upstream-theme-sync.yml'
+  files.set(path, files.get(path).replace(
+    'cmp "$GITHUB_WORKSPACE/scripts/sync-infinite-canvas.mjs" scripts/sync-infinite-canvas.mjs',
+    'true',
+  ))
+  const violations = await verifyReleasePipelineContract('.', { readText: readerFor(files) })
+  assert.ok(violations.some((violation) => violation.code === 'sync.verified_workflow_snapshot'))
+})
+
+test('contract requires isolated Canvas validation before the submodule is staged', async () => {
+  const files = await loadContractFiles()
+  const path = '.github/workflows/infinite-canvas-upstream-sync.yml'
+  files.set(path, files.get(path).replace('--root . --apply', '--root . --check'))
+  const violations = await verifyReleasePipelineContract('.', { readText: readerFor(files) })
+  assert.ok(violations.some((violation) => violation.code === 'canvas_sync.adapter_gate'))
 })
 
 test('contract requires the tested fail-closed release discovery CLI', async () => {

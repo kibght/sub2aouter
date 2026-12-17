@@ -19,6 +19,7 @@ export const RELEASE_PIPELINE_FILES = Object.freeze([
   'scripts/ci/release-identity.sh',
   'scripts/ci/preserve-upstream-metadata.sh',
   'scripts/sync-published-upstream.mjs',
+  'scripts/sync-infinite-canvas.mjs',
   'scripts/lib/upstream-wire-merge.mjs',
   'scripts/ci/image-digest.sh',
   'scripts/ci/align-release-image.sh',
@@ -308,6 +309,7 @@ export async function verifyReleasePipelineContract(root = '.', options = {}) {
   const workflowComparisonIndexes = [
     'cmp "$GITHUB_WORKSPACE/.github/workflows/upstream-theme-sync.yml" .github/workflows/upstream-theme-sync.yml',
     'cmp "$GITHUB_WORKSPACE/.github/workflows/infinite-canvas-upstream-sync.yml" .github/workflows/infinite-canvas-upstream-sync.yml',
+    'cmp "$GITHUB_WORKSPACE/scripts/sync-infinite-canvas.mjs" scripts/sync-infinite-canvas.mjs',
     'cmp "$GITHUB_WORKSPACE/.github/workflows/backend-ci.yml" .github/workflows/backend-ci.yml',
     'cmp "$GITHUB_WORKSPACE/.github/workflows/theme-binary-release.yml" .github/workflows/theme-binary-release.yml',
     'cmp "$GITHUB_WORKSPACE/.github/workflows/automation-alert.yml" .github/workflows/automation-alert.yml',
@@ -330,10 +332,37 @@ export async function verifyReleasePipelineContract(root = '.', options = {}) {
 
   const canvasSyncPath = '.github/workflows/infinite-canvas-upstream-sync.yml'
   const canvasSync = files.get(canvasSyncPath) || ''
+  const canvasScriptPath = 'scripts/sync-infinite-canvas.mjs'
+  const canvasScript = files.get(canvasScriptPath) || ''
   check('canvas_sync.schedule', canvasSyncPath, hasPattern(canvasSync, /cron:\s*'17 \* \* \* \*'/), 'The unified upstream coordinator must run hourly off the load boundary.')
-  check('canvas_sync.release_metadata', canvasSyncPath, canvasSync.includes('node scripts/resolve-github-release.mjs') && canvasSync.includes('--repository "$CANVAS_REPOSITORY"') && canvasSync.includes('INFINITE_CANVAS_RELEASE_TAG'), 'Infinite Canvas sync must inspect published release metadata before syncing.')
-  check('canvas_sync.release_fail_closed', canvasSyncPath, canvasSync.includes('steps.canvas_release.outputs.found') && !/releases\/latest[^\n]*\|\| true/.test(canvasSync) && canvasSync.includes('RELEASE_TAG: ${{ steps.canvas_release.outputs.tag }}') && !canvasSync.includes('RELEASE_TAG="${{ steps.canvas_release.outputs.tag }}"') && canvasSync.includes('merge-base --is-ancestor "$CURRENT_SHA" "$LATEST_SHA"'), 'Infinite Canvas discovery must fail closed, pass external tags through env, and reject downgrades.')
-  check('canvas_sync.adapter_gate', canvasSyncPath, canvasSync.includes('apply-infinite-canvas-patches.mjs') && canvasSync.includes('build-infinite-canvas.mjs --root integrations/infinite-canvas --typecheck --build') && (files.get('scripts/build-infinite-canvas.mjs') || '').includes("'run', 'typecheck'") && (files.get('scripts/build-infinite-canvas.mjs') || '').includes("'run', 'build'"), 'Infinite Canvas sync must gate the submodule update on adapter checks and a production build.')
+  check('canvas_sync.release_metadata', canvasSyncPath,
+    canvasSync.includes('CANVAS_REPOSITORY: basketikun/infinite-canvas') &&
+    canvasSync.includes('node scripts/sync-infinite-canvas.mjs --root . --check') &&
+    canvasScript.includes('fetchLatestRelease'),
+    'Infinite Canvas sync must inspect published release metadata through the standalone sync script.')
+  check('canvas_sync.release_fail_closed', canvasSyncPath,
+    canvasSync.includes('RELEASE_TAG: ${{ steps.upstream.outputs.release_tag }}') &&
+    canvasSync.includes('EXPECTED_SHA: ${{ steps.upstream.outputs.latest_sha }}') &&
+    canvasSync.includes('--release-tag "$RELEASE_TAG" --expected-sha "$EXPECTED_SHA"') &&
+    !canvasSync.includes('falling back to main') &&
+    !canvasSync.includes('RELEASE_TAG="${{'),
+    'Infinite Canvas apply must use the exact published tag and SHA discovered by the standalone check.')
+  check('canvas_sync.adapter_gate', canvasSyncPath,
+    hasOrderedMarkers(canvasSync, [
+      'node scripts/sync-infinite-canvas.mjs --root . --apply',
+      'git add integrations/infinite-canvas',
+    ]) &&
+    canvasScript.includes('applyInfiniteCanvasPatches') &&
+    canvasScript.includes('applySub2InfiniteCanvasIntegration') &&
+    canvasScript.includes("new URL('./build-infinite-canvas.mjs', import.meta.url)") &&
+    canvasScript.includes("[buildScript, '--root', candidateRoot, '--install']") &&
+    canvasScript.includes("[buildScript, '--root', candidateRoot, '--typecheck', '--build']") &&
+    (files.get('scripts/build-infinite-canvas.mjs') || '').includes("'run', 'typecheck'") &&
+    (files.get('scripts/build-infinite-canvas.mjs') || '').includes("'run', 'build'") &&
+    canvasScript.includes('version.txt') &&
+    !canvasSync.includes('reset --hard') &&
+    !canvasSync.includes('git -C integrations/infinite-canvas clean'),
+    'Infinite Canvas updates must pass isolated validation through the standalone script before staging the submodule.')
   check('canvas_sync.full_ci_gate', canvasSyncPath,
     canvasSync.includes('uses: ./.github/workflows/backend-ci.yml') &&
     canvasSync.includes('ref: ${{ needs.update.outputs.update_sha }}') &&
@@ -365,7 +394,9 @@ export async function verifyReleasePipelineContract(root = '.', options = {}) {
     sync.includes('source scripts/ci/retry.sh') &&
     canvasSync.includes('source scripts/ci/retry.sh') &&
     hasPattern(sync, /retry_with_backoff[^\n]+git[^\n]+fetch/) &&
-    hasPattern(canvasSync, /retry_with_backoff[^\n]+git[^\n]+fetch/),
+    hasPattern(canvasSync, /retry_with_backoff[^\n]+gh workflow run/) &&
+    canvasScript.includes('fetchLatestRelease') &&
+    canvasScript.includes('retryNetwork'),
   'Synchronization network fetches and dispatches must use the bounded retry helper.')
   check('sync.failure_alert', alertPath,
     sync.includes('uses: ./.github/workflows/automation-alert.yml') &&
