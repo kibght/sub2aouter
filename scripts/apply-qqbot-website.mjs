@@ -139,7 +139,7 @@ function parseConstructors(lines, label) {
   })
 }
 
-function composeGeneratedWire(block, context) {
+function composeGeneratedWire(block, context, merged) {
   const base = parseConstructors(block.base, 'base Wire block'), ours = parseConstructors(block.ours, 'generated Wire block'), theirs = parseConstructors(block.theirs, 'QQ Wire block')
   const baseByName = new Map(base.map((entry) => [entry.name, entry]))
   const current = new Map(context.ours.split('\n').map((line) => line.match(constructor)).filter(Boolean).map((match) => [match[1], match[2] + '(' + (match[3] || '').replaceAll(/\s/g, '') + ')']))
@@ -165,6 +165,20 @@ function composeGeneratedWire(block, context) {
     if (!names.has(entry.name)) { output.push(entry.line); names.add(entry.name) }
   }
   const handler = (items) => { const rows = items.filter((item) => item.name === 'handlers' && item.callee === 'handler.ProvideHandlers'); if (rows.length !== 1) fail('Expected one generated Handlers construction'); return rows[0] }
+  if ([base, ours, theirs].every((items) => items.every((item) => item.name !== 'handlers'))) {
+    const legacyArgs = ['botBindingService', 'botCheckInService', 'usageService', 'apiKeyService', 'userService']
+    const maintainedArgs = [...legacyArgs, 'balanceNotifyQQRepository', 'concurrencyCache']
+    const isBot = (item, args) => item?.name === 'botHandler' && item.callee === 'handler.ProvideBotHandler' && JSON.stringify(item.args) === JSON.stringify(args)
+    if (base.length !== 1 || ours.length !== 1 || !isBot(base[0], legacyArgs) || !isBot(ours[0], maintainedArgs)
+      || !isBot(theirs[0], maintainedArgs) || JSON.stringify(theirs.slice(1).map((item) => item.name)) !== JSON.stringify([...newBotConstructors.keys()])) fail('Unsupported split bot Wire conflict')
+    const fullHandler = (value) => handler(parseConstructors((value || '').split('\n').filter((line) => /^\s*handlers\s*:=/.test(line)), 'shared Handlers context'))
+    const baseHandler = fullHandler(context.base), ourHandler = fullHandler(context.ours), theirHandler = fullHandler(context.theirs), mergedHandler = fullHandler(merged)
+    const expected = baseHandler.args.flatMap((arg) => arg === 'botHandler' ? [arg, 'botLotteryHandler', 'botRechargeHandler'] : [arg])
+    if (baseHandler.args.filter((arg) => arg === 'botHandler').length !== 1 || baseHandler.args.some((arg) => ['botLotteryHandler', 'botRechargeHandler'].includes(arg))
+      || JSON.stringify(ourHandler.args) !== JSON.stringify(baseHandler.args)
+      || JSON.stringify(theirHandler.args) !== JSON.stringify(expected) || JSON.stringify(mergedHandler.args) !== JSON.stringify(expected)) fail('Unsupported shared Handlers context')
+    return output
+  }
   const baseHandler = handler(base), ourHandler = handler(ours), theirHandler = handler(theirs)
   if (theirHandler.args.some((arg) => !baseHandler.args.includes(arg) && !['botLotteryHandler', 'botRechargeHandler'].includes(arg))) fail('Unexpected source Handlers dependency')
   output.push('\thandlers := handler.ProvideHandlers(' + additions(baseHandler.args, ourHandler.args, theirHandler.args, 'Handlers arguments').join(', ') + ')')
@@ -211,7 +225,7 @@ function composeProperties(block) {
   return output
 }
 
-function composeIgnoreAdditions(block) {
+function composeIgnoreAdditions(block, context) {
   const nonempty = (lines) => lines.filter((line) => line.trim())
   const expected = [
     '.worktrees/',
@@ -222,9 +236,13 @@ function composeIgnoreAdditions(block) {
     '/integrations/qqbot/**/*.py[cod]',
     '/integrations/qqbot/**/.pytest_cache/',
   ]
-  if (JSON.stringify(nonempty(block.base)) !== JSON.stringify(['.worktrees/'])
-    || JSON.stringify(nonempty(block.ours)) !== JSON.stringify(['!docs/bot-personal-info.md'])
-    || JSON.stringify(nonempty(block.theirs)) !== JSON.stringify(expected)) {
+  const matches = (actual, reviewed) => JSON.stringify(nonempty(actual)) === JSON.stringify(reviewed)
+  const originalConflict = matches(block.base, ['.worktrees/']) && matches(block.theirs, expected)
+  const sharedWorktreeConflict = matches(block.base, []) && matches(block.theirs, expected.slice(1))
+    && ['ours', 'base', 'theirs'].every((part) => typeof context?.[part] === 'string'
+      && context[part].split('\n').filter((line) => line === '.worktrees/').length === 1)
+  if (sharedWorktreeConflict && matches(block.ours, ['!docs/bot-personal-info.md', ...expected.slice(1)])) return block.ours
+  if (!matches(block.ours, ['!docs/bot-personal-info.md']) || (!originalConflict && !sharedWorktreeConflict)) {
     fail('Unsupported .gitignore conflict: only reviewed bot additions may be composed')
   }
   return [...block.ours, ...block.theirs]
@@ -242,8 +260,8 @@ export function composeSharedConflicts(file, merged, context) {
       index++
     }
     let resolved
-    if (file === '.gitignore') resolved = composeIgnoreAdditions(block)
-    else if (file === 'backend/cmd/server/wire_gen.go') resolved = composeGeneratedWire(block, context)
+    if (file === '.gitignore') resolved = composeIgnoreAdditions(block, context)
+    else if (file === 'backend/cmd/server/wire_gen.go') resolved = composeGeneratedWire(block, context, merged)
     else if (file === 'backend/internal/handler/bot_handler.go') resolved = composeBotFields(block, context)
     else if (file === 'backend/internal/repository/wire.go') {
       if (block.base.some((line) => line.trim())) fail('Only additive repository providers can be composed')

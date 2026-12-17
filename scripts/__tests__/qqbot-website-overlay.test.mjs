@@ -192,6 +192,60 @@ test('workflow stages the maintained helper and verifies older layers before the
 
 const conflict = (ours, base, theirs) => ['<<<<<<< generated', ...ours, '||||||| base', ...base, '=======', ...theirs, '>>>>>>> QQbot'].join('\n')
 
+function splitWireFixture() {
+  const old = ['\tbotHandler := handler.ProvideBotHandler(botBindingService, botCheckInService, usageService, apiKeyService, userService)']
+  const ours = [old[0].replace('userService)', 'userService, balanceNotifyQQRepository, concurrencyCache)')]
+  const source = [...ours,
+    '\tbotLotteryRepository := repository.NewBotLotteryRepository(db)',
+    '\tbotLotteryService := service.ProvideBotLotteryService(botLotteryRepository, billingCacheService, apiKeyAuthCacheInvalidator)',
+    '\tbotLotteryHandler := handler.NewBotLotteryHandler(botLotteryService)',
+    '\tbotRechargeRepository := repository.NewBotRechargeRepository(db)',
+    '\tbotRechargeService := service.NewBotRechargeService(paymentService, paymentConfigService, botRechargeRepository)',
+    '\tbotRechargeHandler := handler.NewBotRechargeHandler(botRechargeService)',
+  ]
+  const originalHandler = '\thandlers := handler.ProvideHandlers(userHandler, botHandler, idempotencyCleanupService)'
+  const sourceHandler = originalHandler.replace('botHandler, ', 'botHandler, botLotteryHandler, botRechargeHandler, ')
+  const full = (constructors, handlers) => ['package main', 'func initialize() {', ...constructors,
+    '\tidempotencyCleanupService := service.ProvideIdempotencyCleanupService(idempotencyRepository, configConfig)',
+    '\topenAIQuotaAutoResetService := service.ProvideOpenAIQuotaAutoResetService(accountRepository, settingService)',
+    handlers, '}', 'func provideCleanup(botLottery *service.BotLotteryService) { botLottery.Stop() }', '',
+  ].join('\n')
+  return { old, ours, source, originalHandler, sourceHandler, base: full(old, originalHandler), generated: full(ours, originalHandler), upstream: full(source, sourceHandler), merged: full([conflict(ours, old, source)], sourceHandler) }
+}
+
+test('composes the observed split bot constructors while preserving the independently merged Handlers call', () => {
+  const w = splitWireFixture()
+  const context = { base: w.base, ours: w.generated, theirs: w.upstream }
+  const compose = (merged = w.merged, values = context) => composeSharedConflicts('backend/cmd/server/wire_gen.go', merged, values)
+  assert.equal(compose(), w.upstream)
+  for (const part of ['base', 'ours', 'theirs']) {
+    assert.throws(() => compose(w.merged, { ...context, [part]: context[part].replace(/^\thandlers :=.*\n/m, '') }), /Expected one generated Handlers construction/)
+  }
+  for (const changed of [
+    w.sourceHandler.replace('botLotteryHandler, botRechargeHandler', 'botRechargeHandler, botLotteryHandler'),
+    w.sourceHandler.replace('userHandler, ', ''),
+    w.sourceHandler.replace('botRechargeHandler, ', ''),
+  ]) {
+    assert.throws(() => compose(w.merged.replace(w.sourceHandler, changed)), /Unsupported shared Handlers context/)
+    assert.throws(() => compose(w.merged, { ...context, theirs: w.upstream.replace(w.sourceHandler, changed) }), /Unsupported shared Handlers context/)
+  }
+  assert.throws(() => compose(w.merged, { ...context, ours: w.generated.replace(w.originalHandler, w.originalHandler.replace('userHandler', 'unknownHandler')) }), /Unsupported shared Handlers context/)
+  assert.throws(() => compose(w.merged + '\n' + w.sourceHandler), /Expected one generated Handlers construction/)
+  assert.throws(() => compose(w.merged.replace(w.old[0], w.old[0].replace('userService)', 'unknownService)'))), /Unsupported split bot Wire conflict/)
+  assert.throws(() => compose(w.merged.replace(w.source.slice(1).join('\n'), w.source.slice(1).reverse().join('\n'))), /Unsupported split bot Wire conflict/)
+  assert.throws(() => compose(w.merged.replace(w.source[1], w.source[1].replace('db)', 'unknownDB)'))), /unknown new Wire constructor/)
+})
+
+for (const crlf of [false, true]) test('replays the observed split Wire conflict through the overlay and check mode' + (crlf ? ' with CRLF' : ''), async (t) => {
+  const w = splitWireFixture(), file = 'backend/cmd/server/wire_gen.go'
+  const f = await fixture(t, { baseFiles: { [file]: w.base }, alterSource: (source) => source.set(file, w.upstream) })
+  await f.put(file, crlf ? w.generated.replaceAll('\n', '\r\n') : w.generated)
+  const unapplied = await f.snapshot(); assert.throws(() => f.run('--check'), /overlay is not current/); assert.deepEqual(await f.snapshot(), unapplied)
+  f.run(); f.run('--check')
+  assert.equal(await readFile(path.join(f.root, file), 'utf8'), crlf ? w.upstream.replaceAll('\n', '\r\n') : w.upstream)
+  const before = await f.snapshot(); f.run(); assert.deepEqual(await f.snapshot(), before)
+})
+
 test('composes only the six known bot constructors while preserving moved services and extra upstream handlers', () => {
   const moved = '\tidempotencyCleanupService := service.ProvideIdempotencyCleanupService(idempotencyRepository, configConfig)'
   const old = ['\tbotHandler := handler.ProvideBotHandler(botBindingService, userService)', moved, '\thandlers := handler.ProvideHandlers(botHandler, idempotencyCleanupService)']
@@ -305,16 +359,22 @@ const observedIgnoreMerge = {
 }
 
 
-for (const crlf of [false, true]) {
-  test('composes the observed generated, base, and QQbot ignore files without changing upstream rules' + (crlf ? ' with CRLF' : ''), async (t) => {
+const observedIgnoreWithSharedWorktree = observedIgnoreMerge.generated.replace('/plugins/\n!docs/bot-personal-info.md\n', '/plugins/\n.worktrees/\n!docs/bot-personal-info.md\n')
+
+for (const sharedWorktree of [false, true]) for (const crlf of [false, true]) {
+  test('composes the observed generated, base, and QQbot ignore files without changing upstream rules' + (sharedWorktree ? ' with shared worktree context' : '') + (crlf ? ' with CRLF' : ''), async (t) => {
+    const generated = sharedWorktree ? observedIgnoreWithSharedWorktree : observedIgnoreMerge.generated
+    if (sharedWorktree) assert.notEqual(generated, observedIgnoreMerge.generated)
     const f = await fixture(t, { baseFiles: { '.gitignore': observedIgnoreMerge.base }, alterSource: (source) => source.set('.gitignore', observedIgnoreMerge.source) })
-    await f.put('.gitignore', crlf ? observedIgnoreMerge.generated.replaceAll('\n', '\r\n') : observedIgnoreMerge.generated)
+    await f.put('.gitignore', crlf ? generated.replaceAll('\n', '\r\n') : generated)
+    const unapplied = await f.snapshot(); assert.throws(() => f.run('--check'), /overlay is not current/); assert.deepEqual(await f.snapshot(), unapplied)
     f.run(); f.run('--check')
     const raw = await readFile(path.join(f.root, '.gitignore'), 'utf8')
     const result = raw.replaceAll('\r\n', '\n')
     const rules = (value) => value.split('\n').filter((line) => line && !line.startsWith('#'))
-    for (const rule of [...rules(observedIgnoreMerge.generated), ...rules(observedIgnoreMerge.source)]) assert.ok(result.split('\n').includes(rule), 'preserves reviewed rule: ' + rule)
-    assert.equal(result.split('!docs/bot-personal-info.md').length, observedIgnoreMerge.generated.split('!docs/bot-personal-info.md').length, 'preserves generated duplicate rules')
+    for (const rule of [...rules(generated), ...rules(observedIgnoreMerge.source)]) assert.ok(result.split('\n').includes(rule), 'preserves reviewed rule: ' + rule)
+    assert.equal(result.split('!docs/bot-personal-info.md').length, generated.split('!docs/bot-personal-info.md').length, 'preserves generated duplicate rules')
+    assert.equal(result.split('\n').filter((line) => line === '.worktrees/').length, 1)
     assert.ok(result.indexOf('!docs/images/') < result.indexOf('!docs/agent-resource-safety.md'), 'preserves generated documentation order')
     assert.match(result, /!docs\/OPENAI_IMAGES_CODEX\.md/)
     if (crlf) assert.equal(raw.replaceAll('\r\n', '').includes('\n'), false)
@@ -323,9 +383,9 @@ for (const crlf of [false, true]) {
 }
 
 
-test('rejects an unknown ignore conflict without writing any planned file', async (t) => {
+for (const sharedWorktree of [false, true]) test('rejects an unknown ignore conflict without writing any planned file' + (sharedWorktree ? ' with shared worktree context' : ''), async (t) => {
   const f = await fixture(t, { baseFiles: { '.gitignore': observedIgnoreMerge.base }, alterSource: (source) => source.set('.gitignore', observedIgnoreMerge.source + '!unreviewed-secret-file\n') })
-  await f.put('.gitignore', observedIgnoreMerge.generated)
+  await f.put('.gitignore', sharedWorktree ? observedIgnoreWithSharedWorktree : observedIgnoreMerge.generated)
   const before = await f.snapshot(); assert.throws(() => f.run(), /Unsupported \.gitignore conflict/); assert.deepEqual(await f.snapshot(), before)
 })
 
@@ -336,6 +396,23 @@ test('rejects removal or reordering inside the reviewed ignore additions', () =>
   for (const changed of [source.filter((line) => line !== '.worktrees/'), source.map((line) => line === '/integrations/qqbot/**/*.py[cod]' ? '!integrations/qqbot/**/*.py[cod]' : line), [...source].reverse()]) {
     assert.throws(() => composeSharedConflicts('.gitignore', conflict(['!docs/bot-personal-info.md'], ['.worktrees/'], changed), {}), /Unsupported \.gitignore conflict/)
   }
+})
+
+test('rejects changed shared-context ignore additions or a missing common worktree rule', () => {
+  const lines = observedIgnoreMerge.source.split('\n')
+  const source = lines.slice(lines.indexOf('.worktrees/') + 1)
+  const context = { ours: observedIgnoreWithSharedWorktree, base: observedIgnoreMerge.base, theirs: observedIgnoreMerge.source }
+  const merged = conflict(['!docs/bot-personal-info.md'], [], source)
+  for (const part of ['ours', 'base', 'theirs']) {
+    for (const replacement of ['', '.worktrees/\n.worktrees/\n']) {
+      assert.throws(() => composeSharedConflicts('.gitignore', merged, { ...context, [part]: context[part].replace('.worktrees/\n', replacement) }), /Unsupported \.gitignore conflict/)
+    }
+  }
+  assert.throws(() => composeSharedConflicts('.gitignore', merged, {}), /Unsupported \.gitignore conflict/)
+  for (const changed of [source.filter((line) => line !== '/integrations/qqbot/**/*.py[cod]'), source.map((line) => line === '/integrations/qqbot/**/*.py[cod]' ? '!integrations/qqbot/**/*.py[cod]' : line), [...source].reverse(), [...source, '!unreviewed-secret-file']]) {
+    assert.throws(() => composeSharedConflicts('.gitignore', conflict(['!docs/bot-personal-info.md'], [], changed), context), /Unsupported \.gitignore conflict/)
+  }
+  assert.throws(() => composeSharedConflicts('.gitignore', conflict(['!docs/bot-personal-info.md', '!.env'], [], source), context), /Unsupported \.gitignore conflict/)
 })
 
 
