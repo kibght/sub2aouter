@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
 
 const workflowPath = new URL('../../.github/workflows/upstream-theme-sync.yml', import.meta.url)
@@ -41,6 +44,33 @@ test('repository releases initialize upstream release metadata before exporting 
   assert.ok(repositorySourceBlock)
   assert.match(repositorySourceBlock, /UPSTREAM_RELEASE_PUBLISHED=false/)
   assert.match(repositorySourceBlock, /RELEASE_KIND=\"repository\"/)
+})
+
+test('repository releases derive the actual upstream version from the synchronized release marker', async (t) => {
+  const normalized = workflow.replaceAll('\r\n', '\n')
+  const start = normalized.indexOf('            if [[ -f "$GENERATED_DIR/.apophis-repository-upstream-tag" ]]; then')
+  const end = normalized.indexOf('\n            UPSTREAM_SHA=', start)
+  assert.ok(start >= 0 && end > start)
+  const block = normalized.slice(start, end)
+  const root = await mkdtemp(path.join(os.tmpdir(), 'repository upstream version '))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const marker = path.join(root, '.apophis-repository-upstream-tag')
+  const bash = process.env.BASH_PATH || (process.platform === 'win32' ? 'D:/Program Files/Git/bin/bash.exe' : 'bash')
+  const run = () => spawnSync(bash, ['-c', block + '\nprintf "%s" "$UPSTREAM_SOURCE_VERSION"'], {
+    encoding: 'utf8', windowsHide: true,
+    env: { ...process.env, GENERATED_DIR: root.replaceAll('\\', '/'), UPSTREAM_SOURCE_VERSION: '0.2.29' },
+  })
+  assert.equal(run().stdout, '0.2.29')
+  await writeFile(marker, 'v0.2.30\r\n')
+  const current = run()
+  assert.equal(current.status, 0, current.stderr)
+  assert.equal(current.stdout, '0.2.30')
+  for (const invalid of ['', 'main', '0.2.30', 'v0.2.30-rc.1', 'v0.2.30;exit 0']) {
+    await writeFile(marker, invalid)
+    const result = run()
+    assert.notEqual(result.status, 0, invalid)
+    assert.match(result.stderr, /Invalid synchronized repository upstream release tag/)
+  }
 })
 
 test('the next themed version increments from the latest published themed Release', () => {

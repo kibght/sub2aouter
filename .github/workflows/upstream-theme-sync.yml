@@ -152,6 +152,14 @@ jobs:
             # generated upstream tree can contain newer code layouts that the
             # maintained billing overlay cannot safely rewrite in place.
             git worktree add --detach "$GENERATED_DIR" "$(git rev-parse HEAD)"
+            if [[ -f "$GENERATED_DIR/.apophis-repository-upstream-tag" ]]; then
+              REPOSITORY_UPSTREAM_TAG="$(tr -d '[:space:]' < "$GENERATED_DIR/.apophis-repository-upstream-tag")"
+              if [[ ! "$REPOSITORY_UPSTREAM_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                echo "Invalid synchronized repository upstream release tag." >&2
+                exit 1
+              fi
+              UPSTREAM_SOURCE_VERSION="${REPOSITORY_UPSTREAM_TAG#v}"
+            fi
             UPSTREAM_SHA="$(git show origin/themed-release:.apophis-upstream-sha 2>/dev/null | tr -d '[:space:]' || true)"
             if [[ -z "$UPSTREAM_SHA" ]]; then
               UPSTREAM_SHA="$(git -C "$GENERATED_DIR" rev-parse HEAD)"
