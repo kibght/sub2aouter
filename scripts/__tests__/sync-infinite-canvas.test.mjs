@@ -166,6 +166,113 @@ test('an already synchronized formal release is a no-op', async (t) => {
   assert.deepEqual(await snapshot(data), before)
 })
 
+test('check and apply preserve a manually advanced snapshot of the same formal release', async (t) => {
+  const data = await fixture(t)
+  git(data.canvas, ['checkout', '--detach', data.mainSha])
+  const before = await snapshot(data)
+  for (const apply of [false, true]) {
+    const result = await syncInfiniteCanvas(options(data, {
+      apply,
+      validate: async () => assert.fail('An ahead-of-release snapshot must not be replaced or rebuilt'),
+    }))
+    assert.equal(result.current_sha, data.mainSha)
+    assert.equal(result.latest_sha, data.latestSha)
+    assert.equal(result.release_tag, 'v1.1.0')
+    assert.equal(result.version, 'v1.1.0')
+    assert.equal(result.changed, false)
+    assert.equal(result.ahead_of_release, true)
+    assert.deepEqual(await snapshot(data), before)
+  }
+})
+
+test('ahead-of-release snapshots compare numeric VERSION values and keep the current spelling', async (t) => {
+  const data = await fixture(t)
+  await writeFile(path.join(data.upstream, 'VERSION'), '1.1.0\n')
+  git(data.upstream, ['add', '--all'])
+  git(data.upstream, ['commit', '-m', 'same version without prefix'])
+  git(data.upstream, ['push', data.remote, 'main'])
+  const advancedSha = git(data.upstream, ['rev-parse', 'HEAD'])
+  git(data.canvas, ['fetch', 'origin', 'main'])
+  git(data.canvas, ['checkout', '--detach', advancedSha])
+  const before = await snapshot(data)
+  const result = await syncInfiniteCanvas(options(data, { apply: true }))
+  assert.equal(result.current_sha, advancedSha)
+  assert.equal(result.latest_sha, data.latestSha)
+  assert.equal(result.version, '1.1.0')
+  assert.equal(result.changed, false)
+  assert.equal(result.ahead_of_release, true)
+  assert.deepEqual(await snapshot(data), before)
+})
+
+test('a shallow manually advanced snapshot remains ahead without fetching main', async (t) => {
+  const data = await fixture(t)
+  git(data.canvas, ['checkout', '--detach', data.mainSha])
+  const shallow = git(data.canvas, ['rev-parse', '--git-path', 'shallow'])
+  await writeFile(path.isAbsolute(shallow) ? shallow : path.resolve(data.canvas, shallow), `${data.mainSha}\n`)
+  const before = await snapshot(data)
+  const result = await syncInfiniteCanvas(options(data, { apply: true }))
+  assert.equal(result.current_sha, data.mainSha)
+  assert.equal(result.latest_sha, data.latestSha)
+  assert.equal(result.changed, false)
+  assert.equal(result.ahead_of_release, true)
+  assert.deepEqual(await snapshot(data), before)
+})
+
+test('a future higher formal release advances a manually advanced snapshot', async (t) => {
+  const data = await fixture(t)
+  git(data.canvas, ['checkout', '--detach', data.mainSha])
+  await writeFile(path.join(data.upstream, 'VERSION'), 'v1.2.0\n')
+  git(data.upstream, ['add', '--all'])
+  git(data.upstream, ['commit', '-m', 'publish subsequent release'])
+  git(data.upstream, ['tag', 'v1.2.0'])
+  git(data.upstream, ['push', data.remote, 'refs/tags/v1.2.0'])
+  const futureSha = git(data.upstream, ['rev-parse', 'HEAD'])
+  let validated = false
+  const result = await syncInfiniteCanvas(options(data, {
+    apply: true,
+    fetchRelease: async () => release('v1.2.0'),
+    validate: async ({ targetSha }) => { validated = true; assert.equal(targetSha, futureSha) },
+  }))
+  assert.equal(validated, true)
+  assert.equal(result.current_sha, data.mainSha)
+  assert.equal(result.latest_sha, futureSha)
+  assert.equal(result.version, 'v1.2.0')
+  assert.equal(result.changed, true)
+  assert.equal(result.ahead_of_release, false)
+  assert.equal(git(data.canvas, ['rev-parse', 'HEAD']), futureSha)
+})
+
+test('ahead-of-release snapshots with a higher or lower VERSION remain rejected', async (t) => {
+  const data = await fixture(t)
+  for (const version of ['v1.0.0', 'v1.2.0']) {
+    await writeFile(path.join(data.upstream, 'VERSION'), `${version}\n`)
+    git(data.upstream, ['add', '--all'])
+    git(data.upstream, ['commit', '-m', `unpublished version ${version}`])
+    git(data.upstream, ['push', data.remote, 'main'])
+    const advancedSha = git(data.upstream, ['rev-parse', 'HEAD'])
+    git(data.canvas, ['fetch', 'origin', 'main'])
+    git(data.canvas, ['checkout', '--detach', advancedSha])
+    const before = await snapshot(data)
+    for (const apply of [false, true]) {
+      await assert.rejects(syncInfiniteCanvas(options(data, { apply })), /ahead-of-release VERSION must match/)
+      assert.deepEqual(await snapshot(data), before)
+    }
+  }
+})
+
+test('a same-version snapshot on a divergent branch is not ahead of the formal release', async (t) => {
+  const data = await fixture(t)
+  configure(data.canvas)
+  await writeFile(path.join(data.canvas, 'VERSION'), 'v1.1.0\n')
+  git(data.canvas, ['add', '--all'])
+  git(data.canvas, ['commit', '-m', 'divergent same-version snapshot'])
+  const before = await snapshot(data)
+  for (const apply of [false, true]) {
+    await assert.rejects(syncInfiniteCanvas(options(data, { apply })), /downgrade or cross-grade/)
+    assert.deepEqual(await snapshot(data), before)
+  }
+})
+
 test('annotated release tags resolve to their commit rather than the tag object', async (t) => {
   const data = await fixture(t, { annotated: true })
   const result = await syncInfiniteCanvas(options(data))

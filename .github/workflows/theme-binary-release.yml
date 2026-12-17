@@ -81,8 +81,14 @@ jobs:
           retry_with_backoff 5 5 git -C integrations/infinite-canvas fetch --depth=1 origin "refs/tags/${CANVAS_RELEASE_TAG}:refs/tags/${CANVAS_RELEASE_TAG}"
           LATEST_CANVAS_SHA="$(git -C integrations/infinite-canvas rev-list -n 1 "refs/tags/${CANVAS_RELEASE_TAG}")"
           if [[ "$RELEASE_CANVAS_SHA" != "$LATEST_CANVAS_SHA" ]]; then
-            echo "Themed release Canvas SHA is behind the latest upstream release: $RELEASE_CANVAS_SHA != $LATEST_CANVAS_SHA ($CANVAS_RELEASE_TAG)" >&2
-            exit 1
+            CANVAS_CHECK_JSON="$(mktemp)"
+            node scripts/sync-infinite-canvas.mjs --root . --check \
+              --release-tag "$CANVAS_RELEASE_TAG" --expected-sha "$LATEST_CANVAS_SHA" > "$CANVAS_CHECK_JSON"
+            if ! jq -e '.changed == false and .ahead_of_release == true' "$CANVAS_CHECK_JSON" > /dev/null; then
+              echo "Themed release Canvas SHA is behind the latest upstream release: $RELEASE_CANVAS_SHA != $LATEST_CANVAS_SHA ($CANVAS_RELEASE_TAG)" >&2
+              exit 1
+            fi
+            rm -f "$CANVAS_CHECK_JSON"
           fi
           if [[ "$RELEASE_REPOSITORY_SHA" != "$MAIN_REPOSITORY_SHA" ]]; then
             echo "Themed release repository SHA is stale: $RELEASE_REPOSITORY_SHA != $MAIN_REPOSITORY_SHA" >&2

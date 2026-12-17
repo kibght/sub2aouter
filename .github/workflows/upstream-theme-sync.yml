@@ -104,8 +104,14 @@ jobs:
           CURRENT_CANVAS_SHA="$(git rev-parse HEAD:integrations/infinite-canvas)"
           LATEST_CANVAS_SHA="$(git -C integrations/infinite-canvas rev-list -n 1 "refs/tags/${CANVAS_RELEASE_TAG}")"
           if [[ "$CURRENT_CANVAS_SHA" != "$LATEST_CANVAS_SHA" ]]; then
-            echo "main Canvas SHA is stale: $CURRENT_CANVAS_SHA != $LATEST_CANVAS_SHA ($CANVAS_RELEASE_TAG)" >&2
-            exit 1
+            CANVAS_CHECK_JSON="$(mktemp)"
+            node scripts/sync-infinite-canvas.mjs --root . --check \
+              --release-tag "$CANVAS_RELEASE_TAG" --expected-sha "$LATEST_CANVAS_SHA" > "$CANVAS_CHECK_JSON"
+            if ! jq -e '.changed == false and .ahead_of_release == true' "$CANVAS_CHECK_JSON" > /dev/null; then
+              echo "main Canvas SHA is stale: $CURRENT_CANVAS_SHA != $LATEST_CANVAS_SHA ($CANVAS_RELEASE_TAG)" >&2
+              exit 1
+            fi
+            rm -f "$CANVAS_CHECK_JSON"
           fi
 
       - name: Verify release pipeline contract

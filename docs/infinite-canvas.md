@@ -101,6 +101,8 @@ The submodule must be initialized and clean, with its own Git root at `integrati
 
 An unchanged Canvas Release skips the update PR and continues the Sub2 upstream check. `.apophis-canvas-sha` remains publication metadata written by the unified release workflow.
 
+The manually reviewed source update selects upstream `main` snapshot `ccb4d385f7fede517db5f16394c53aeb507ee3bb`, which contains the `v1.0.0` Release and keeps upstream `VERSION` at `v1.0.0`. Automatic synchronization continues to follow published Releases only. While this same-version snapshot is ahead of the published Release, the script reports `changed: false` and `ahead_of_release: true`, preserves the selected source, and continues the Sub2 check. Release publication reuses the same pinned tag/SHA check; binary publication still requires the generated snapshot to match the repository and Canvas revisions on `main` exactly. A different current version or unrelated history fails closed. A future newer Release can advance the source only when it contains the selected snapshot.
+
 补丁不直接写进上游子模块，避免后续升级时产生长期分叉。
 
 ## 故障定位

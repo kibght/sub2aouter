@@ -71,6 +71,22 @@ test('repository and canvas drift are recovered before release publication', asy
   assert.match(binaryWorkflow, /LATEST_CANVAS_SHA/)
 })
 
+test('publication accepts manually advanced Canvas snapshots through the pinned release-only checker', async () => {
+  const workflows = await Promise.all([
+    readFile('.github/workflows/upstream-theme-sync.yml', 'utf8'),
+    readFile('.github/workflows/theme-binary-release.yml', 'utf8'),
+  ])
+  for (const workflow of workflows) {
+    assert.match(workflow, /node scripts\/resolve-github-release\.mjs[\s\S]*--repository basketikun\/infinite-canvas/)
+    assert.match(workflow, /node scripts\/sync-infinite-canvas\.mjs --root \. --check/)
+    assert.match(workflow, /--release-tag "\$CANVAS_RELEASE_TAG" --expected-sha "\$LATEST_CANVAS_SHA" > "\$CANVAS_CHECK_JSON"/)
+    assert.match(workflow, /if ! jq -e '\.changed == false and \.ahead_of_release == true' "\$CANVAS_CHECK_JSON" > \/dev\/null; then/)
+  }
+  assert.match(workflows[1], /if \[\[ "\$RELEASE_REPOSITORY_SHA" != "\$MAIN_REPOSITORY_SHA" \]\]; then/)
+  assert.match(workflows[1], /if \[\[ "\$RELEASE_CANVAS_SHA" != "\$MAIN_CANVAS_SHA" \]\]; then/)
+  assert.equal(await readFile('theme/apophis/files/.github/workflows/theme-binary-release.yml', 'utf8'), workflows[1])
+})
+
 test('the themed binary release verifies all requested platform artifacts before publishing', async () => {
   const workflow = await readFile('.github/workflows/theme-binary-release.yml', 'utf8')
   const goreleaser = await readFile('.goreleaser.theme.yaml', 'utf8')
