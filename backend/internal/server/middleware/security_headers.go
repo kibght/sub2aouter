@@ -133,6 +133,9 @@ func SecurityHeaders(cfg config.CSPConfig, getFrameSrcOrigins func() []string) g
 			}
 		}
 
+		if canvasAppRoute && !directiveHasValue(finalPolicy, "script-src", "'unsafe-eval'") {
+			finalPolicy = addToDirective(finalPolicy, "script-src", "'unsafe-eval'")
+		}
 		c.Header("X-Content-Type-Options", "nosniff")
 		if canvasAppRoute {
 			c.Header("X-Frame-Options", "SAMEORIGIN")

@@ -407,6 +407,25 @@ export async function verifyReleasePipelineContract(root = '.', options = {}) {
   check('security.binary_source', binaryPath,
     hasOrderedMarkers(binary, ['bash scripts/ci/check-security.sh frontend', 'bash scripts/ci/check-security.sh backend', 'git tag -f "$RELEASE_TAG"', 'gh release create']),
     'Binary publication must scan the checked out source before updating tags or releases.')
+  const canvasSmokeStep = binary.match(/      - name: Verify Canvas CSP and image generation\r?\n[\s\S]*?(?=\r?\n      - |$)/)?.[0] || ''
+  check('binary.canvas_csp_smoke', binaryPath,
+    hasOrderedMarkers(binary, [
+      'name: Build Infinite Canvas',
+      'go-version-file: backend/go.mod',
+      'name: Install Canvas smoke browser',
+      'playwright@1.66.0',
+      'install --with-deps chromium',
+      'name: Verify Canvas CSP and image generation',
+      'node scripts/verify-canvas-csp-smoke.mjs --root . --report "$RUNNER_TEMP/canvas-csp-smoke.json"',
+      'name: Align verified release tag',
+      'gh release create',
+    ]) &&
+    canvasSmokeStep.includes("if: env.SHOULD_PUBLISH == 'true'") &&
+    canvasSmokeStep.includes('PLAYWRIGHT_MODULE_PATH:') &&
+    canvasSmokeStep.includes('set -euo pipefail') &&
+    !canvasSmokeStep.includes('continue-on-error:') &&
+    !canvasSmokeStep.includes('||'),
+    'Binary publication must pass the browser Canvas CSP and image generation smoke before changing release tags or assets.')
   const security = files.get('.github/workflows/security-scan.yml') || ''
   const legacyRelease = files.get('.github/workflows/release.yml') || ''
   check('security.tag_release', '.github/workflows/release.yml',

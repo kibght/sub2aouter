@@ -67,6 +67,26 @@ export async function patchCanvasDefaultCSP(file, check = false) {
   return true
 }
 
+export async function patchCanvasScriptCSP(file, check = false) {
+  const content = await readFile(file, 'utf8')
+  const marker = withDetectedLineEndings(content, '\t\tc.Header("X-Content-Type-Options", "nosniff")\n')
+  const replacement = withDetectedLineEndings(content, `\t\tif canvasAppRoute && !directiveHasValue(finalPolicy, "script-src", "'unsafe-eval'") {
+\t\t\tfinalPolicy = addToDirective(finalPolicy, "script-src", "'unsafe-eval'")
+\t\t}
+\t\tc.Header("X-Content-Type-Options", "nosniff")
+`)
+  const count = (value, search) => value.split(search).length - 1
+  const applied = count(content, replacement)
+  if (applied === 1 && count(content, marker) === 1 && !content.replace(replacement, '').includes("'unsafe-eval'")) return false
+  if (applied || content.includes("'unsafe-eval'")) {
+    throw new Error(`Infinite Canvas script CSP drift in ${file}`)
+  }
+  if (count(content, marker) !== 1) throw new Error(`Infinite Canvas script CSP marker not found or ambiguous in ${file}`)
+  if (check) throw new Error(`Infinite Canvas script CSP patch missing in ${file}`)
+  await writeFile(file, content.replace(marker, replacement), 'utf8')
+  return true
+}
+
 export async function patchCanvasImageCSP(file, check = false) {
   await ensureReplace(
     file,
@@ -408,6 +428,7 @@ export async function applySub2InfiniteCanvasIntegration({ root, check = false }
     'canvasAppRoute := isCanvasAppRoutePath(c)',
     check
   )
+  await patchCanvasScriptCSP(securityHeadersFile, check)
   await patchCanvasImageCSP(securityHeadersFile, check)
   await ensureReplace(
     securityHeadersFile,

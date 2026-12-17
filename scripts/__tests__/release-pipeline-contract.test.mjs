@@ -574,6 +574,25 @@ test('contract requires the binary job to verify expected upstream tag and SHA m
   assert.ok(violations.some((violation) => violation.code === 'binary.upstream_source_identity'))
 })
 
+test('contract rejects missing, bypassed, or late Canvas browser smoke gates', async () => {
+  const workflowPath = '.github/workflows/theme-binary-release.yml'
+  const smokeCommand = 'node scripts/verify-canvas-csp-smoke.mjs --root . --report "$RUNNER_TEMP/canvas-csp-smoke.json"'
+  for (const disableGate of [
+    (workflow) => workflow.replace(smokeCommand, 'true'),
+    (workflow) => workflow.replace(smokeCommand, `${smokeCommand} || true`),
+    (workflow) => workflow.replace('      - name: Verify Canvas CSP and image generation', '      - name: Verify Canvas CSP and image generation\n        continue-on-error: true'),
+    (workflow) => {
+      const step = workflow.match(/      - name: Verify Canvas CSP and image generation\r?\n[\s\S]*?(?=\r?\n      - |$)/)[0]
+      return workflow.replace(step, '').replace('      - name: Verify GoReleaser artifacts', `${step}\n      - name: Verify GoReleaser artifacts`)
+    },
+  ]) {
+    const files = await loadContractFiles()
+    files.set(workflowPath, disableGate(files.get(workflowPath)))
+    const violations = await verifyReleasePipelineContract('.', { readText: readerFor(files) })
+    assert.ok(violations.some((violation) => violation.code === 'binary.canvas_csp_smoke'))
+  }
+})
+
 test('contract requires the sync job to pass its selected source identity to binary publication', async () => {
   const files = await loadContractFiles()
   const path = '.github/workflows/upstream-theme-sync.yml'

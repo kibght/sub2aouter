@@ -453,6 +453,68 @@ func TestEnhanceCSPPolicy(t *testing.T) {
 	})
 }
 
+func TestSecurityHeadersCanvasScripts(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		path       string
+		policy     string
+		disabled   bool
+		wantEval   bool
+		wantHeader bool
+	}{
+		{name: "canvas_root", path: "/canvas-app", wantEval: true, wantHeader: true},
+		{name: "canvas_slash", path: "/canvas-app/", wantEval: true, wantHeader: true},
+		{name: "canvas_deep_path", path: "/canvas-app/canvas/project-1", wantEval: true, wantHeader: true},
+		{name: "main_site", path: "/", wantHeader: true},
+		{name: "canvas_host_page", path: "/workspace/canvas", wantHeader: true},
+		{name: "similar_prefix", path: "/canvas-app-other", wantHeader: true},
+		{name: "api_route", path: "/v1/images/generations"},
+		{name: "custom_policy", path: "/canvas-app/image", policy: "default-src 'self'; script-src 'self' https://scripts.example.com __CSP_NONCE__; object-src 'none'", wantEval: true, wantHeader: true},
+		{name: "existing_eval", path: "/canvas-app/image", policy: "default-src 'self'; script-src 'self' 'unsafe-eval' __CSP_NONCE__", wantEval: true, wantHeader: true},
+		{name: "disabled", path: "/canvas-app/image", disabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.CSPConfig{Enabled: !tc.disabled, Policy: tc.policy}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodGet, tc.path, nil)
+			SecurityHeaders(cfg, nil)(c)
+
+			csp := w.Header().Get("Content-Security-Policy")
+			if !tc.wantHeader {
+				assert.Empty(t, csp)
+				assert.Empty(t, GetNonceFromContext(c))
+				return
+			}
+			assert.NotEmpty(t, csp)
+			wantEvalCount := 0
+			if tc.wantEval {
+				wantEvalCount = 1
+			}
+			assert.Equal(t, wantEvalCount, countDirectiveValue(csp, "script-src", "'unsafe-eval'"))
+			nonce := GetNonceFromContext(c)
+			require.NotEmpty(t, nonce)
+			assert.Equal(t, 1, countDirectiveValue(csp, "script-src", "'nonce-"+nonce+"'"))
+			assert.NotContains(t, csp, NonceTemplate)
+			if tc.name == "custom_policy" {
+				assert.True(t, directiveHasValue(csp, "script-src", "https://scripts.example.com"))
+				assert.Contains(t, csp, "object-src 'none'")
+			}
+		})
+	}
+}
+
+func TestSecurityHeadersCanvasScriptsDoNotLeakBetweenRequests(t *testing.T) {
+	middleware := SecurityHeaders(config.CSPConfig{Enabled: true}, nil)
+	for _, requestPath := range []string{"/canvas-app/image", "/", "/canvas-app/canvas/1", "/admin/settings"} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, requestPath, nil)
+		middleware(c)
+		assert.Equal(t, strings.HasPrefix(requestPath, "/canvas-app/"), directiveHasValue(w.Header().Get("Content-Security-Policy"), "script-src", "'unsafe-eval'"))
+	}
+}
+
 func countDirectiveValue(policy, directive, value string) int {
 	for _, rawDirective := range strings.Split(policy, ";") {
 		fields := strings.Fields(strings.TrimSpace(rawDirective))

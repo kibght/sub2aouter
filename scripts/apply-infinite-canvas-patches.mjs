@@ -353,7 +353,93 @@ export async function applyInfiniteCanvasPatches({ root }) {
   )
 }
 
+const workspaceScriptCspPatches = [
+  {
+    file: 'packages/model-runtime/src/script.ts',
+    marker: [
+      'export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost): Promise<T> {',
+      '    const { config, signal } = args;',
+      '    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");',
+      '    const main = new Function(`"use strict";\\n${args.script}\\nreturn typeof main === "function" ? main : undefined;`)();',
+      '    if (typeof main !== "function") throw new Error("SCRIPT_ENTRY_REQUIRED");',
+    ].join('\n'),
+    replacement: [
+      'export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost): Promise<T> {',
+      '    const { config, signal } = args;',
+      '    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");',
+      '    // sub2-canvas-script-csp:v1',
+      '    let createMain: Function;',
+      '    try {',
+      '        createMain = new Function(`"use strict";\\n${args.script}\\nreturn typeof main === "function" ? main : undefined;`);',
+      '    } catch (error) {',
+      '        if (error instanceof EvalError && /(?:unsafe-eval|content security policy|\\bcsp\\b)/i.test(error.message)) {',
+      '            throw new ModelExecutionError("SCRIPT_CSP_BLOCKED");',
+      '        }',
+      '        throw error;',
+      '    }',
+      '    const main = createMain();',
+      '    if (typeof main !== "function") throw new Error("SCRIPT_ENTRY_REQUIRED");',
+    ].join('\n'),
+    sentinels: ['sub2-canvas-script-csp', 'SCRIPT_CSP_BLOCKED'],
+    required: 'import { ModelExecutionError } from "@infinite-canvas/shared/model-http";',
+  },
+  {
+    file: 'packages/shared/src/model-http.ts',
+    marker: 'export const modelErrorMessages = {\n',
+    replacement: [
+      'export const modelErrorMessages = {',
+      '    SCRIPT_CSP_BLOCKED: "画布脚本被站点安全策略阻止，请联系管理员检查画布 CSP",',
+      '',
+    ].join('\n'),
+    sentinels: ['SCRIPT_CSP_BLOCKED'],
+    required: 'export type ModelErrorCode = keyof typeof modelErrorMessages;',
+  },
+]
+
+function strictWorkspaceScriptCspPatch(content, patch, check) {
+  const newline = content.includes('\r\n') ? '\r\n' : '\n'
+  const marker = patch.marker.replaceAll('\n', newline)
+  const replacement = patch.replacement.replaceAll('\n', newline)
+  const occurrences = (value, search) => value.split(search).length - 1
+  const fail = (reason) => { throw new Error(`Infinite Canvas workspace script CSP ${reason} in ${patch.file}`) }
+
+  if (occurrences(content, patch.required) !== 1) fail('contract drift')
+  const applied = occurrences(content, replacement)
+  if (applied === 1) {
+    const remaining = content.replace(replacement, '')
+    if (remaining.includes(marker) || patch.sentinels.some((sentinel) => remaining.includes(sentinel))) fail('patch drift')
+    return content
+  }
+  if (applied || patch.sentinels.some((sentinel) => content.includes(sentinel))) fail('patch drift')
+  if (occurrences(content, marker) !== 1) fail('marker drift')
+  if (check) fail('patch missing')
+  return content.replace(marker, replacement)
+}
+
+export async function patchWorkspaceScriptCsp(root, check = false) {
+  const updates = []
+  for (const patch of workspaceScriptCspPatches) {
+    const file = path.join(root, patch.file)
+    let content
+    try {
+      content = await readFile(file, 'utf8')
+    } catch (error) {
+      if (error?.code === 'ENOENT') throw new Error(`Infinite Canvas workspace script CSP file missing: ${patch.file}`)
+      throw error
+    }
+    const patched = strictWorkspaceScriptCspPatch(content, patch, check)
+    if (patched !== content) updates.push({ file, content: patched })
+  }
+  for (const update of updates) await writeFile(update.file, update.content, 'utf8')
+  return updates.length > 0
+}
+
+export async function checkWorkspaceScriptCsp(root) {
+  return patchWorkspaceScriptCsp(root, true)
+}
+
 async function applyWorkspacePatches(root) {
+  await patchWorkspaceScriptCsp(root)
   const compatibility = JSON.parse(await readFile(path.join(scriptDir, 'infinite-canvas-integration/workspace-type-compatibility.json'), 'utf8'))
   for (const patch of compatibility) {
     await replaceOnce(path.join(root, patch.file), patch.marker, patch.replacement, patch.replacement)

@@ -256,6 +256,23 @@ jobs:
         if: env.SHOULD_PUBLISH == 'true'
         run: bash scripts/ci/check-security.sh backend
 
+      - name: Install Canvas smoke browser
+        if: env.SHOULD_PUBLISH == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/canvas-csp-smoke" --no-save --package-lock=false playwright@1.66.0
+          node "$RUNNER_TEMP/canvas-csp-smoke/node_modules/playwright/cli.js" install --with-deps chromium
+
+      - name: Verify Canvas CSP and image generation
+        if: env.SHOULD_PUBLISH == 'true'
+        shell: bash
+        env:
+          PLAYWRIGHT_MODULE_PATH: ${{ runner.temp }}/canvas-csp-smoke/node_modules/playwright/index.mjs
+        run: |
+          set -euo pipefail
+          node scripts/verify-canvas-csp-smoke.mjs --root . --report "$RUNNER_TEMP/canvas-csp-smoke.json"
+
       - name: Align verified release tag
         if: env.SHOULD_PUBLISH == 'true'
         shell: bash
@@ -367,6 +384,15 @@ jobs:
               exit 1
             }
           done
+
+      - name: Preserve Canvas smoke report
+        if: ${{ always() && env.SHOULD_PUBLISH == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: canvas-csp-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/canvas-csp-smoke.json
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Preserve security report
         if: ${{ always() && env.SHOULD_PUBLISH == 'true' }}

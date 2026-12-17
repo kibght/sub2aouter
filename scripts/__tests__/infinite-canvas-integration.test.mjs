@@ -30,6 +30,7 @@ test('v1 workspace adapter preserves immutable upstream contracts and applies tw
     const patches = JSON.parse(await readFile('scripts/infinite-canvas-integration/workspace-type-compatibility.json', 'utf8'))
     const files = [...new Set([
       ...patches.map((patch) => patch.file),
+      'packages/model-runtime/src/script.ts', 'packages/shared/src/model-http.ts',
       'apps/web/index.html', 'apps/web/src/router.tsx',
       'packages/workbench/src/components/layout/client-root-init.tsx',
       'packages/workbench/src/layouts/user-layout.tsx',
