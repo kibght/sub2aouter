@@ -303,6 +303,41 @@ test('contract blocks publication when main is behind the latest Canvas release'
   assert.ok(violations.some((violation) => violation.code === 'sync.canvas_freshness'))
 })
 
+test('publication contracts require the pinned read-only Canvas snapshot check and its no-update result', async () => {
+  const mutations = [
+    ['node scripts/sync-infinite-canvas.mjs --root . --check', 'node scripts/sync-infinite-canvas.mjs --root . --apply'],
+    ['--release-tag "$CANVAS_RELEASE_TAG" --expected-sha "$LATEST_CANVAS_SHA"', '--release-tag "$CANVAS_RELEASE_TAG"'],
+    [".changed == false and .ahead_of_release == true", '.changed == true'],
+    [".changed == false and .ahead_of_release == true", '.ahead_of_release == true'],
+    [".changed == false and .ahead_of_release == true", '.changed == false'],
+  ]
+  for (const [path, code] of [
+    ['.github/workflows/upstream-theme-sync.yml', 'sync.canvas_freshness'],
+    ['.github/workflows/theme-binary-release.yml', 'binary.canvas_freshness'],
+  ]) {
+    for (const [marker, replacement] of mutations) {
+      const files = await loadContractFiles()
+      assert.ok(files.get(path).includes(marker), marker)
+      files.set(path, files.get(path).replace(marker, replacement))
+      const violations = await verifyReleasePipelineContract('.', { readText: readerFor(files) })
+      assert.ok(violations.some((violation) => violation.code === code), `${path}: ${replacement}`)
+    }
+  }
+})
+
+test('same-version Canvas snapshots still require exact binary repository and Canvas source equality', async () => {
+  const path = '.github/workflows/theme-binary-release.yml'
+  for (const marker of [
+    'if [[ "$RELEASE_REPOSITORY_SHA" != "$MAIN_REPOSITORY_SHA" ]]; then',
+    'if [[ "$RELEASE_CANVAS_SHA" != "$MAIN_CANVAS_SHA" ]]; then',
+  ]) {
+    const files = await loadContractFiles()
+    files.set(path, files.get(path).replace(marker, 'if false; then'))
+    const violations = await verifyReleasePipelineContract('.', { readText: readerFor(files) })
+    assert.ok(violations.some((violation) => violation.code === 'binary.source_guard'), marker)
+  }
+})
+
 test('contract requires binary release recovery and post-publication verification', async () => {
   const files = await loadContractFiles()
   const syncPath = '.github/workflows/upstream-theme-sync.yml'

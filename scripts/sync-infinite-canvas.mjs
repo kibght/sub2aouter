@@ -141,6 +141,17 @@ async function assertVersionNotDowngraded(canvasRoot, currentSha, version) {
   throw new Error(`Infinite Canvas release version ${version} was reused for a different source SHA; refusing a moved tag.`)
 }
 
+async function aheadOfReleaseVersion(repositoryRoot, currentSha, version) {
+  const current = (await git(repositoryRoot, ['show', `${currentSha}:VERSION`])).stdout
+  if (!/^v?\d+\.\d+\.\d+$/.test(current)) throw new Error(`Invalid current Infinite Canvas VERSION: ${current}`)
+  const currentParts = current.replace(/^v/, '').split('.').map(BigInt)
+  const releaseParts = version.replace(/^v/, '').split('.').map(BigInt)
+  if (!currentParts.every((part, index) => part === releaseParts[index])) {
+    throw new Error(`Infinite Canvas ahead-of-release VERSION must match the published release: ${current} != ${version}`)
+  }
+  return current
+}
+
 export async function validateCanvasCandidate({ root, candidateRoot, version }) {
   await applySub2InfiniteCanvasIntegration({ root, check: true })
   await applyInfiniteCanvasPatches({ root: candidateRoot })
@@ -174,7 +185,7 @@ export async function syncInfiniteCanvas({
   }
   const target = await resolveRemoteTag(state, releaseTag)
   if (expectedSha && expectedSha !== target.sha) throw new Error('Infinite Canvas release tag moved or does not match the expected SHA.')
-  const result = { current_sha: state.currentSha, latest_sha: target.sha, release_tag: releaseTag, changed: state.currentSha !== target.sha }
+  const result = { current_sha: state.currentSha, latest_sha: target.sha, release_tag: releaseTag, changed: state.currentSha !== target.sha, ahead_of_release: false }
   if (!result.changed) return { ...result, version: await releaseVersion(state.canvasRoot, target.sha, releaseTag) }
 
   const temporaryBase = await realpath(os.tmpdir())
@@ -190,10 +201,14 @@ export async function syncInfiniteCanvas({
         (await git(mirror, ['rev-parse', RELEASE_REF])).stdout !== target.tagSha) {
       throw new Error('Infinite Canvas release tag moved while fetching source.')
     }
+    result.version = await releaseVersion(mirror, target.sha, releaseTag)
     if ((await git(mirror, ['merge-base', '--is-ancestor', state.currentSha, target.sha], { allowFailure: true })).code !== 0) {
+      if ((await git(mirror, ['merge-base', '--is-ancestor', target.sha, state.currentSha], { allowFailure: true })).code === 0) {
+        result.version = await aheadOfReleaseVersion(mirror, state.currentSha, result.version)
+        return { ...result, changed: false, ahead_of_release: true }
+      }
       throw new Error('Refusing to downgrade or cross-grade Infinite Canvas; the current SHA must be an ancestor of the published release.')
     }
-    result.version = await releaseVersion(mirror, target.sha, releaseTag)
     await assertVersionNotDowngraded(state.canvasRoot, state.currentSha, result.version)
     if (!apply) return result
 

@@ -68,6 +68,25 @@ function hasOrderedMarkers(text, markers) {
   return true
 }
 
+function hasPinnedCanvasFreshnessCheck(workflow, sourceSha) {
+  const mismatch = `if [[ "$${sourceSha}" != "$LATEST_CANVAS_SHA" ]]; then`
+  const start = workflow.indexOf(mismatch)
+  if (start < 0) return false
+  const nextStep = workflow.indexOf('\n      - name:', start)
+  const guard = workflow.slice(start, nextStep < 0 ? undefined : nextStep)
+  return hasOrderedMarkers(guard, [
+    mismatch,
+    'CANVAS_CHECK_JSON="$(mktemp)"',
+    'node scripts/sync-infinite-canvas.mjs --root . --check',
+    '--release-tag "$CANVAS_RELEASE_TAG" --expected-sha "$LATEST_CANVAS_SHA" > "$CANVAS_CHECK_JSON"',
+    "if ! jq -e '.changed == false and .ahead_of_release == true' \"$CANVAS_CHECK_JSON\" > /dev/null; then",
+    'exit 1',
+    'fi',
+    'rm -f "$CANVAS_CHECK_JSON"',
+    'fi',
+  ]) && !guard.includes('--apply')
+}
+
 function manifestHasPatch(manifest, target, sentinel) {
   return (manifest.patches || []).some(
     (entry) => entry.target === target && entry.sentinel === sentinel,
@@ -198,7 +217,12 @@ export async function verifyReleasePipelineContract(root = '.', options = {}) {
     'A changed QQ or notification source must rebuild even when the upstream Release is unchanged, and both source SHAs must be recorded.')
   check('sync.metadata', syncPath, sync.includes('.apophis-upstream-sha') && sync.includes('.apophis-repository-sha') && sync.includes('.apophis-canvas-sha') && sync.includes('scripts/write-release-notes.mjs') && sync.includes('scripts/ci/preserve-upstream-metadata.sh'), 'Sync must persist upstream, repository, Canvas, and release notes metadata.')
   check('sync.repository_recovery', syncPath, sync.includes('repository_release:') && sync.includes('PREVIOUS_CANVAS_SHA') && sync.includes('Repository source drift is intentionally not published') && sync.includes('UPSTREAM_ALREADY_SYNCHRONIZED'), 'Scheduled syncs may publish Canvas drift, while repository-only changes require explicit repository_release=true.')
-  check('sync.canvas_freshness', syncPath, sync.includes('name: Verify Infinite Canvas dependency is current') && sync.includes('LATEST_CANVAS_SHA') && sync.includes('node scripts/resolve-github-release.mjs') && sync.includes('--repository basketikun/infinite-canvas'), 'Theme publication must stop when main is behind the latest published Infinite Canvas release.')
+  check('sync.canvas_freshness', syncPath,
+    sync.includes('name: Verify Infinite Canvas dependency is current') &&
+    sync.includes('node scripts/resolve-github-release.mjs') &&
+    sync.includes('--repository basketikun/infinite-canvas') &&
+    hasPinnedCanvasFreshnessCheck(sync, 'CURRENT_CANVAS_SHA'),
+    'Theme publication must verify the pinned published release and only allow a same-version descendant snapshot without applying source changes.')
   check('sync.release_notes_encoding', syncPath, sync.includes('node scripts/write-release-notes.mjs') && !/\?{4,}/.test(sync), 'Release notes must use the concrete notes composer without encoding placeholders.')
   check('sync.repository_source', syncPath,
     sync.includes('git worktree add --detach "$GENERATED_DIR" "$(git rev-parse HEAD)"') &&
@@ -471,7 +495,11 @@ export async function verifyReleasePipelineContract(root = '.', options = {}) {
     hasPattern(binary, /\n  workflow_dispatch:\n[\s\S]*release_ref:/) &&
     !binary.includes('workflow_run:'),
   'Binary release must expose reusable and manual inputs without recursive workflow_run triggers.')
-  check('binary.source_guard', binaryPath, binary.includes('name: Verify themed release matches main repository and canvas') && binary.includes('RELEASE_REPOSITORY_SHA') && binary.includes('MAIN_REPOSITORY_SHA') && binary.includes('MAIN_CANVAS_SHA') && binary.includes('RELEASE_CANVAS_SHA'), 'Binary release must reject a themed snapshot that does not match main repository and Canvas revisions.')
+  check('binary.source_guard', binaryPath,
+    binary.includes('name: Verify themed release matches main repository and canvas') &&
+    binary.includes('if [[ "$RELEASE_REPOSITORY_SHA" != "$MAIN_REPOSITORY_SHA" ]]; then') &&
+    binary.includes('if [[ "$RELEASE_CANVAS_SHA" != "$MAIN_CANVAS_SHA" ]]; then'),
+    'Binary release must reject a themed snapshot that does not match main repository and Canvas revisions.')
   check('binary.upstream_source_identity', binaryPath,
     binary.includes('expected_upstream_release_tag:') &&
     binary.includes('expected_upstream_sha:') &&
@@ -483,7 +511,11 @@ export async function verifyReleasePipelineContract(root = '.', options = {}) {
     binary.includes('VERIFIED_UPSTREAM_SHA') &&
     binary.includes('Themed release source SHA does not match upstream Release'),
     'Binary publication must verify the generated source metadata against the exact upstream Release selected for the run.')
-  check('binary.canvas_freshness', binaryPath, binary.includes('LATEST_CANVAS_SHA') && binary.includes('node scripts/resolve-github-release.mjs') && binary.includes('--repository basketikun/infinite-canvas'), 'Binary publication must stop when the themed Canvas is behind the latest published upstream release.')
+  check('binary.canvas_freshness', binaryPath,
+    binary.includes('node scripts/resolve-github-release.mjs') &&
+    binary.includes('--repository basketikun/infinite-canvas') &&
+    hasPinnedCanvasFreshnessCheck(binary, 'RELEASE_CANVAS_SHA'),
+    'Binary publication must verify the pinned published release and only allow a same-version descendant snapshot without applying source changes.')
   check('binary.checkout', binaryPath, binary.includes("ref: ${{ inputs.release_ref || 'themed-release' }}"), 'Binary release must build the requested immutable generated release ref.')
   check('binary.version', binaryPath, binary.includes('cat backend/cmd/server/VERSION'), 'Binary release must reuse the generated version.')
   check('binary.publish', binaryPath, binary.includes('gh release create') && binary.includes('--target themed-release') && binary.includes('--latest'), 'Binary release must publish the themed branch as the latest GitHub Release.')
