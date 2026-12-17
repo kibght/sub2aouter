@@ -42,6 +42,7 @@ async function fixture(t, options = {}) {
 
 const deductionSignature = 'func (s *BalanceNotifyService) CheckBalanceAfterDeduction(ctx context.Context, user *User, oldBalance, cost float64) {\n'
 const keyedSignature = 'func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Context, user *User, oldBalance, cost float64, deductionKey string) {\n'
+const transitionSignature = 'func (s *BalanceNotifyService) checkBalanceTransitionWithKey(ctx context.Context, user *User, oldBalance, newBalance float64, deductionKey string) {\n'
 const durableGuard = '\t// Production registers durable events in the balance transaction\'s trigger.\n' +
   '\t// Keep the legacy path for integrations that do not attach durable storage.\n' +
   '\tif s.reliabilityRepo != nil {\n\t\treturn\n\t}\n'
@@ -59,6 +60,12 @@ const keyedDeduction = originalDeduction.replace(deductionSignature, deductionSi
   '// a later deduction that crosses the threshold again alerts even on the same\n' +
   '// UTC day, while a replay of the same deduction stays deduplicated.\n' + keyedSignature,
 ).replace('effectiveThreshold, rechargeURL)\n', 'effectiveThreshold, rechargeURL, deductionKey)\n')
+const transitionDeduction = keyedDeduction.replace(keyedSignature, keyedSignature +
+  '\ts.checkBalanceTransitionWithKey(ctx, user, oldBalance, oldBalance-cost, deductionKey)\n}\n\n' +
+  '// checkBalanceTransitionWithKey alerts when the balance moved from at-or-above\n' +
+  '// the threshold to below it. Usage billing passes the committed post-deduction\n' +
+  '// balance directly, so no float re-derivation can shift either side.\n' + transitionSignature,
+).replace('\tnewBalance := oldBalance - cost\n', '')
 
 for (const crlf of [false, true]) {
   test('retains deduction identity and guards direct WithKey calls before durable notification delivery' + (crlf ? ' with CRLF' : ''), async (t) => {
@@ -161,4 +168,47 @@ test('manifest paths cannot escape the reviewed notification subsystem', async (
     await assert.rejects(f.run({ manifest: { ...f.manifest, paths: [...f.manifest.paths, forbidden] } }), /scope|Unsafe/)
   }
   assert.deepEqual(await f.snapshot(), before)
+})
+
+for (const crlf of [false, true]) {
+  test('guards the committed balance transition shared by gateway and deduction wrappers' + (crlf ? ' with CRLF' : ''), async (t) => {
+    const qq = '\tqqNotificationRepo       BalanceNotifyQQRepository\n'
+    const usage = '\tusageNotifications       *usageNotificationWorker\n'
+    const durable = '\treliabilityRepo          BalanceNotificationRepository\n\treliability              *balanceNotificationWorker\n'
+    const service = (fields, deduction) => 'package service\n\ntype BalanceNotifyService struct {\n' + fields + '}\n\n' + deduction.slice('package service\n\n'.length)
+    const expected = service(usage + qq + durable, transitionDeduction.replace(transitionSignature, transitionSignature + durableGuard))
+    const f = await fixture(t, {
+      crlf,
+      baseService: service(qq + usage, originalDeduction),
+      sourceService: service(qq + usage + durable, originalDeduction.replace(deductionSignature, deductionSignature + durableGuard)),
+      generatedService: service(usage + qq, transitionDeduction),
+    })
+    assert.equal((await f.run()).changed, true)
+    const result = await readFile(path.join(f.root, servicePath), 'utf8')
+    assert.equal(result.replaceAll('\r\n', '\n'), expected)
+    assert.equal(result.match(/if s\.reliabilityRepo != nil/g).length, 1)
+    if (crlf) assert.equal(result.replaceAll('\r\n', '').includes('\n'), false)
+    const before = await f.snapshot()
+    assert.equal((await f.run({ check: true })).changed, false)
+    assert.equal((await f.run()).changed, false)
+    assert.deepEqual(await f.snapshot(), before)
+  })
+}
+
+test('unknown balance transition splits refuse the whole notification batch', async (t) => {
+  for (const generatedService of [
+    transitionDeduction.replace('oldBalance-cost, deductionKey)', 'user.Balance, deductionKey)'),
+    transitionDeduction.replace('\ts.checkBalanceTransitionWithKey(', '\tauditDeduction()\n\ts.checkBalanceTransitionWithKey('),
+    transitionDeduction.replace(transitionSignature, transitionSignature.replace('newBalance float64', 'balance float64')),
+    transitionDeduction.replace(transitionSignature, transitionSignature + '\tauditBalance()\n'),
+  ]) {
+    const f = await fixture(t, {
+      baseService: originalDeduction,
+      sourceService: originalDeduction.replace(deductionSignature, deductionSignature + durableGuard),
+      generatedService,
+    })
+    const before = await f.snapshot()
+    await assert.rejects(f.run(), /Unsupported notification .* delegation/)
+    assert.deepEqual(await f.snapshot(), before)
+  }
 })

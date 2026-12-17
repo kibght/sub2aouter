@@ -56,6 +56,7 @@ function alignDeductionGuard(file, ours, base, theirs) {
     '\tif s.reliabilityRepo != nil {\n\t\treturn\n\t}\n'
   const wrapper = 'func (s *BalanceNotifyService) CheckBalanceAfterDeduction(ctx context.Context, user *User, oldBalance, cost float64) {\n'
   const withKey = 'func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Context, user *User, oldBalance, cost float64, deductionKey string) {\n'
+  const transition = 'func (s *BalanceNotifyService) checkBalanceTransitionWithKey(ctx context.Context, user *User, oldBalance, newBalance float64, deductionKey string) {\n'
   const start = ours.indexOf(wrapper), end = ours.indexOf(withKey, start)
   if (start < 0 || end < 0) return { base, theirs }
   const delegation = '\ts.CheckBalanceAfterDeductionWithKey(ctx, user, oldBalance, cost, "")\n}\n\n'
@@ -63,10 +64,32 @@ function alignDeductionGuard(file, ours, base, theirs) {
   const body = '\tif !s.canNotifyBalance(user) {\n'
   if (!between.startsWith(delegation) || !/^(?:\/\/[^\n]*\n)+$/.test(between.slice(delegation.length)) ||
       !base.includes(wrapper + body) || !theirs.includes(wrapper + guard + body)) return { base, theirs }
-  const prelude = ours.slice(start, end + withKey.length)
-  // Mirror the upstream wrapper split in both merge inputs. The durable guard
-  // then belongs to WithKey, including calls that bypass the legacy wrapper.
-  return { base: base.replace(wrapper, prelude), theirs: theirs.replace(wrapper, prelude) }
+  const common = ours.indexOf(transition, end + withKey.length)
+  if (common < 0) {
+    const keyedBody = ours.slice(end + withKey.length)
+    if (!keyedBody.startsWith(body) && !keyedBody.startsWith(guard + body)) fail('Unsupported notification deduction delegation')
+    const prelude = ours.slice(start, end + withKey.length)
+    // Mirror the upstream wrapper split in both merge inputs. The durable guard
+    // then belongs to WithKey, including calls that bypass the legacy wrapper.
+    return { base: base.replace(wrapper, prelude), theirs: theirs.replace(wrapper, prelude) }
+  }
+  const transitionDelegation = '\ts.checkBalanceTransitionWithKey(ctx, user, oldBalance, oldBalance-cost, deductionKey)\n}\n\n'
+  const keyedBody = ours.slice(end + withKey.length, common)
+  const commonBody = ours.slice(common + transition.length)
+  if (ours.indexOf(transition, common + transition.length) >= 0 || !keyedBody.startsWith(transitionDelegation) ||
+      !/^(?:\/\/[^\n]*\n)+$/.test(keyedBody.slice(transitionDelegation.length)) ||
+      (!commonBody.startsWith(body) && !commonBody.startsWith(guard + body))) fail('Unsupported notification balance transition delegation')
+  const prelude = ours.slice(start, common + transition.length)
+  const derivation = '\tnewBalance := oldBalance - cost\n'
+  const align = (value) => {
+    const begin = value.indexOf(wrapper), close = value.indexOf('\n}\n', begin + wrapper.length)
+    const original = value.slice(begin, close + 3)
+    if (close < 0 || original.split(derivation).length !== 2) fail('Unsupported notification balance transition derivation')
+    // The common helper also serves committed billing results directly. Keep
+    // its newBalance parameter and place the durable guard at that shared entry.
+    return value.slice(0, begin) + original.replace(wrapper, prelude).replace(derivation, '') + value.slice(close + 3)
+  }
+  return { base: align(base), theirs: align(theirs) }
 }
 
 function alignQQFieldOrder(file, ours, base, theirs) {
