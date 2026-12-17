@@ -818,6 +818,7 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/ci/restore-workflow-snapshots.sh" "$GENERATED_DIR"
           cmp "$GITHUB_WORKSPACE/.github/workflows/upstream-theme-sync.yml" .github/workflows/upstream-theme-sync.yml
           cmp "$GITHUB_WORKSPACE/.github/workflows/infinite-canvas-upstream-sync.yml" .github/workflows/infinite-canvas-upstream-sync.yml
+          cmp "$GITHUB_WORKSPACE/scripts/sync-infinite-canvas.mjs" scripts/sync-infinite-canvas.mjs
           cmp "$GITHUB_WORKSPACE/.github/workflows/backend-ci.yml" .github/workflows/backend-ci.yml
           cmp "$GITHUB_WORKSPACE/.github/workflows/theme-binary-release.yml" .github/workflows/theme-binary-release.yml
           cmp "$GITHUB_WORKSPACE/.github/workflows/automation-alert.yml" .github/workflows/automation-alert.yml

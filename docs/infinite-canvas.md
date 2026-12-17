@@ -67,19 +67,39 @@ Upstream v1 removed the legacy `@basketikun/canvas-agent` CLI connection protoco
 node scripts/apply-sub2-infinite-canvas-integration.mjs --root <generated-root>
 ```
 
-A marker mismatch fails the workflow before the generated snapshot or `latest` can move. Release discovery is read once and fails closed; only an explicit missing Release may fall back to `main`.
+A marker mismatch fails the workflow before the generated snapshot or `latest` can move. Release discovery is read once and fails closed; missing published Releases and API failures stop the run.
 
 ### Infinite Canvas
 
-The hourly Canvas coordinator checks the published `basketikun/infinite-canvas` Release. An explicit missing Release may fall back to `main`; API failures stop the run.
+The hourly Canvas coordinator uses `scripts/sync-infinite-canvas.mjs` to track published `basketikun/infinite-canvas` Releases only. Each round pins one release tag and commit SHA; missing Releases, API failures, moved tags, downgrades, and unrelated history stop the run.
 
-1. 更新 Git submodule 指针。
-2. 应用 `scripts/apply-infinite-canvas-patches.mjs`。
-3. 运行 Canvas typecheck 和生产构建。
+Run a check without changing the submodule checkout (the default mode):
+
+```bash
+node scripts/sync-infinite-canvas.mjs --root . --check
+```
+
+Validate and prepare an update locally:
+
+```bash
+node scripts/sync-infinite-canvas.mjs --root . --apply
+```
+
+The script reports `current_sha`, `latest_sha`, `release_tag`, `changed`, and `version`. The version comes from Canvas `VERSION`, not `web/package.json`. Apply validates the adapter, frozen dependency installation, typecheck, production build, `version.txt`, and the Sub2 integration before changing the submodule checkout. It uses an isolated temporary copy and leaves commit, push, pull request, and publication to the coordinator.
+
+Check requires Node.js and Git. Apply reuses `scripts/build-infinite-canvas.mjs`: v1 workspaces use the upstream-pinned pnpm version through npm/npx; legacy layouts require Bun 1.3.13, matching the workflow.
+
+The submodule must be initialized and clean, with its own Git root at `integrations/infinite-canvas`. If an uninitialized directory already contains exported source files, the script stops and preserves those files. Keep a backup and use a proper recursive checkout before retrying; do not clear the directory or reset the parent repository to bypass this check.
+
+1. 应用 `scripts/apply-infinite-canvas-patches.mjs`。
+2. 运行 Canvas typecheck 和生产构建。
+3. 更新 Git submodule 指针。
 4. 创建或复用 PR，并记录自动分支提交 SHA。
 5. 通过 `.github/workflows/backend-ci.yml` 对该提交运行完整 CI。
 6. Merge only with `--match-head-commit` for the exact SHA that passed full CI, then dispatch the unified release workflow.
 7. Await binary publication for the immutable generated commit and promote `latest` only after every asset is verified.
+
+An unchanged Canvas Release skips the update PR and continues the Sub2 upstream check. `.apophis-canvas-sha` remains publication metadata written by the unified release workflow.
 
 补丁不直接写进上游子模块，避免后续升级时产生长期分叉。
 

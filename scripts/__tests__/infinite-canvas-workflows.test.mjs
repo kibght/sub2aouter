@@ -10,15 +10,18 @@ test('Sub2 upstream releases carry and verify the Infinite Canvas integration', 
   assert.match(workflow, /submodule update --init --depth=1/)
   assert.match(workflow, /cp \.github\/workflows\/infinite-canvas-upstream-sync\.yml/)
   assert.match(workflow, /cp \.github\/workflows\/backend-ci\.yml/)
+  assert.match(workflow, /cp -a scripts\/\. "\$GENERATED_DIR\/scripts\/"/)
+  assert.match(workflow, /cmp "\$GITHUB_WORKSPACE\/scripts\/sync-infinite-canvas\.mjs" scripts\/sync-infinite-canvas\.mjs/)
   assert.match(workflow, /apply-infinite-canvas-patches\.mjs --root \"\$GENERATED_DIR\/integrations\/infinite-canvas\"/)
 })
 
 test('Infinite Canvas upstream updates are gated by adapter checks and pull requests', async () => {
   const workflow = await readFile('.github/workflows/infinite-canvas-upstream-sync.yml', 'utf8')
   assert.match(workflow, /schedule:/)
-  assert.match(workflow, /apply-infinite-canvas-patches\.mjs/)
-  assert.match(workflow, /build-infinite-canvas\.mjs --root integrations\/infinite-canvas --install/)
-  assert.match(workflow, /build-infinite-canvas\.mjs --root integrations\/infinite-canvas --typecheck --build/)
+  assert.match(workflow, /node scripts\/sync-infinite-canvas\.mjs --root \. --check/)
+  assert.match(workflow, /node scripts\/sync-infinite-canvas\.mjs --root \. --apply/)
+  assert.match(workflow, /--release-tag "\$RELEASE_TAG" --expected-sha "\$EXPECTED_SHA"/)
+  assert.doesNotMatch(workflow, /reset --hard|git -C integrations\/infinite-canvas clean/)
   assert.doesNotMatch(workflow, /cd \.\.\/\.\./)
   assert.match(workflow, /gh pr create/)
   assert.match(workflow, /actions:\s*write/)
@@ -44,8 +47,8 @@ test('both upstream workflows inspect published release metadata before syncing'
   assert.match(sub2Workflow, /node scripts\/resolve-github-release\.mjs[\s\S]*--repository Wei-Shaw\/sub2api/)
   assert.match(sub2Workflow, /UPSTREAM_RELEASE_TAG/)
   assert.match(canvasWorkflow, /CANVAS_REPOSITORY: basketikun\/infinite-canvas/)
-  assert.match(canvasWorkflow, /node scripts\/resolve-github-release\.mjs[\s\S]*--repository "\$CANVAS_REPOSITORY"/)
-  assert.match(canvasWorkflow, /INFINITE_CANVAS_RELEASE_TAG/)
+  assert.match(canvasWorkflow, /node scripts\/sync-infinite-canvas\.mjs --root \. --check/)
+  assert.match(canvasWorkflow, /RELEASE_TAG: \$\{\{ steps\.upstream\.outputs\.release_tag \}\}/)
 })
 
 test('repository and canvas drift are recovered before release publication', async () => {
@@ -186,6 +189,9 @@ test('Infinite Canvas documentation describes the reusable CI merge gate', async
   for (const document of docs) {
     assert.match(document, /backend-ci\.yml/)
     assert.doesNotMatch(document, /auto-merge/)
+    assert.match(document, /sync-infinite-canvas\.mjs --root \. --check/)
+    assert.match(document, /sync-infinite-canvas\.mjs --root \. --apply/)
+    assert.doesNotMatch(document, /fall back to `main`/)
   }
 })
 
@@ -210,15 +216,12 @@ test('release discovery fails closed and keeps external tags out of run template
     /PREVIOUS_UPSTREAM_RELEASE_ID[\s\S]*UPSTREAM_RELEASE_ID[\s\S]*PREVIOUS_UPSTREAM_SHA[\s\S]*UPSTREAM_SHA/,
   )
 
-  assert.match(canvasWorkflow, /node scripts\/resolve-github-release\.mjs[\s\S]*--repository "\$CANVAS_REPOSITORY"/)
+  assert.match(canvasWorkflow, /node scripts\/sync-infinite-canvas\.mjs --root \. --check/)
   assert.doesNotMatch(canvasWorkflow, /releases\/latest[^\n]*\|\| true/)
-  assert.match(canvasWorkflow, /RELEASE_FOUND: \$\{\{ steps\.canvas_release\.outputs\.found \}\}/)
-  assert.match(canvasWorkflow, /RELEASE_TAG: \$\{\{ steps\.canvas_release\.outputs\.tag \}\}/)
-  assert.doesNotMatch(canvasWorkflow, /RELEASE_TAG="\$\{\{ steps\.canvas_release\.outputs\.tag \}\}"/)
-  assert.match(
-    canvasWorkflow,
-    /git -C integrations\/infinite-canvas merge-base --is-ancestor "\$CURRENT_SHA" "\$LATEST_SHA"/,
-  )
+  assert.match(canvasWorkflow, /RELEASE_TAG: \$\{\{ steps\.upstream\.outputs\.release_tag \}\}/)
+  assert.match(canvasWorkflow, /EXPECTED_SHA: \$\{\{ steps\.upstream\.outputs\.latest_sha \}\}/)
+  assert.doesNotMatch(canvasWorkflow, /RELEASE_TAG="\$\{\{/)
+  assert.match(canvasWorkflow, /--release-tag "\$RELEASE_TAG" --expected-sha "\$EXPECTED_SHA"/)
 })
 
 test('Canvas merge is bound to the exact SHA that passed full CI', async () => {
@@ -264,6 +267,18 @@ test('network-facing synchronization steps source the bounded retry helper', asy
   assert.match(retry, /MAX_ATTEMPTS/)
   assert.match(canvas, /source scripts\/ci\/retry\.sh/)
   assert.match(sync, /source scripts\/ci\/retry\.sh/)
-  assert.match(canvas, /retry_with_backoff .*git .*fetch/)
+  assert.match(canvas, /retry_with_backoff .*gh workflow run/)
   assert.match(sync, /retry_with_backoff .*git .*fetch/)
+})
+
+test('Canvas checks keep the discovered target visible and validate before staging', async () => {
+  const workflow = await readFile('.github/workflows/infinite-canvas-upstream-sync.yml', 'utf8')
+  assert.match(workflow, /current_sha: \$\{\{ steps\.upstream\.outputs\.current_sha \}\}/)
+  assert.match(workflow, /version: \$\{\{ steps\.upstream\.outputs\.version \}\}/)
+  assert.match(workflow, /Published Canvas release:/)
+  const apply = workflow.indexOf('node scripts/sync-infinite-canvas.mjs --root . --apply')
+  const contract = workflow.indexOf('node --test scripts/__tests__/infinite-canvas-integration.test.mjs')
+  const stage = workflow.indexOf('git add integrations/infinite-canvas')
+  assert.ok(contract >= 0 && apply > contract && stage > apply)
+  assert.doesNotMatch(workflow, /falling back to main/)
 })
