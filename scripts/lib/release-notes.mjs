@@ -15,6 +15,53 @@ export function concreteSubjects(subjects = []) {
   ).map((subject) => `- ${subject}`).join("\n")
 }
 
+export function concreteCanvasSubjects(subjects = []) {
+  return concreteSubjects(subjects.filter((subject) => {
+    const detail = subject.trim().replace(/^[a-z]+(?:\([^)]*\))?!?:\s*/i, '').replace(/\s*\(#\d+\)$/, '')
+    return detail && !/^[0-9a-f]{7,64}$/i.test(detail) &&
+      !/^(?:sync|bump|release)(?:\b|:)/i.test(detail) &&
+      !/^(?:update|sync)\b.*\bupstream\b/i.test(detail) &&
+      !/^(?:update|modify|change)(?:\s+(?:readme(?:\.md)?|changelog(?:\.md)?|docs?|files?|source))?\.?$/i.test(detail)
+  }))
+}
+
+export function canvasNotesFromRevisions({ git, canvasRoot, previousCanvas, currentCanvas, previousChangelog, currentChangelog }) {
+  if (![previousCanvas, currentCanvas].every((sha) => /^[0-9a-f]{40}$/.test(sha || ''))) {
+    throw new Error('Canvas notes require both immutable source revisions.')
+  }
+  const previousVersion = git(canvasRoot, 'show', `${previousCanvas}:VERSION`)
+  const currentVersion = git(canvasRoot, 'show', `${currentCanvas}:VERSION`)
+  if (![previousVersion, currentVersion].every((version) => /^v?\d+\.\d+\.\d+$/.test(version))) {
+    throw new Error('Canvas source notes require valid VERSION values.')
+  }
+  const sameVersion = previousVersion.replace(/^v/, '') === currentVersion.replace(/^v/, '')
+  let canvas = changelogChanges(previousChangelog, currentChangelog)
+  if (!canvas && sameVersion) {
+    // CI initializes the submodule with depth=1. Fetch the pinned current
+    // revision's full history before inspecting the exact forward range.
+    if (git(canvasRoot, 'rev-parse', '--is-shallow-repository') === 'true') {
+      git(canvasRoot, 'fetch', '--unshallow', '--no-tags', 'origin', currentCanvas)
+    }
+    try { git(canvasRoot, 'merge-base', '--is-ancestor', previousCanvas, currentCanvas) } catch {
+      throw new Error('Canvas source notes require a forward ancestor range; refusing downgrade or cross-grade notes.')
+    }
+    const changed = git(canvasRoot, 'diff', '--name-only', previousCanvas, currentCanvas)
+    if (changed) canvas = concreteCanvasSubjects(git(canvasRoot, 'log', '--reverse', '--format=%s', `${previousCanvas}..${currentCanvas}`).split('\n'))
+  }
+  if (!canvas) throw new Error('Canvas changed without concrete changelog entries or same-version source changes; publication requires release notes.')
+  return { canvas, canvasSourceVersion: sameVersion ? currentVersion : '' }
+}
+
+export function reviewedRepositoryNotes(commits = []) {
+  if (commits.some((sha) => !/^[0-9a-f]{40}$/.test(sha))) throw new Error('Repository details require immutable commit revisions.')
+  if (!commits.includes('5bff288443f21de2fe5ce2c995316264763e6903')) return []
+  return [`### Canvas Script Execution Fix
+
+- Restore model-call script execution by allowing unsafe-eval only on /canvas-app and its subroutes; preserve nonce handling and the main site's existing policy.
+- Report SCRIPT_CSP_BLOCKED when browser policy blocks script construction, while preserving ordinary script, HTTP and cancellation error handling.
+- Require a browser smoke check of the binary with embedded Canvas resources before publishing release tags or assets.`]
+}
+
 export function upstreamChanges(markdown) {
   return markdown.replace(/\r\n/g, "\n")
     .split(/^##[^\n]*(?:Installation|Documentation|New Contributors|Contributors|安装|文档)/mi)[0]
@@ -56,10 +103,10 @@ ${sourceLink(notificationSource)}`)
   return notes
 }
 
-export function composeReleaseNotes({ upstream = "", canvas = "", repository = "", integrations = [], canvasTag = "" }) {
+export function composeReleaseNotes({ upstream = "", canvas = "", repository = "", integrations = [], canvasTag = "", canvasSourceVersion = "" }) {
   const sections = []
   if (upstream.trim()) sections.push(upstreamChanges(upstream))
-  if (canvas.trim()) sections.push(`### Infinite Canvas ${canvasTag}\n\n${canvas.trim()}`)
+  if (canvas.trim()) sections.push(`### Infinite Canvas ${canvasSourceVersion ? `source updates (VERSION ${canvasSourceVersion})` : canvasTag}\n\n${canvas.trim()}`)
   if (repository.trim()) sections.push(repository.trim())
   for (const integration of integrations) {
     if (integration?.trim()) sections.push(integration.trim())

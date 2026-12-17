@@ -28,6 +28,31 @@ test('current repository satisfies the automatic release and frontend update con
   assert.deepEqual(violations, [])
 })
 
+test('contract binds concrete Canvas notes to the writer and restricted source-range helper', async () => {
+  const writerPath = 'scripts/write-release-notes.mjs'
+  const libraryPath = 'scripts/lib/release-notes.mjs'
+  const mutations = [
+    ['.github/workflows/upstream-theme-sync.yml', 'Compose concrete release notes', 'Compose release metadata'],
+    [writerPath, 'const sourceNotes = canvasNotesFromRevisions({', 'const sourceNotes = uncheckedCanvasNotes({'],
+    [writerPath, 'currentCanvas: env.CURRENT_CANVAS_SHA,', 'currentCanvas: previousCanvas,'],
+    [writerPath, 'canvas = sourceNotes.canvas', "canvas = 'Source updated'"],
+    [libraryPath, 'let canvas = changelogChanges(previousChangelog, currentChangelog)', "let canvas = ''"],
+    [libraryPath, 'if (!canvas && sameVersion) {', 'if (!canvas) {'],
+    [libraryPath, "'--is-ancestor', previousCanvas, currentCanvas", "'--is-ancestor', currentCanvas, previousCanvas"],
+    [libraryPath, 'if (changed) canvas = concreteCanvasSubjects(', 'canvas = concreteCanvasSubjects('],
+    [libraryPath, 'canvas = concreteCanvasSubjects(', 'canvas = concreteSubjects('],
+    [libraryPath, '`${previousCanvas}..${currentCanvas}`', '`${previousCanvas}..HEAD`'],
+    [libraryPath, "if (!canvas) throw new Error('Canvas changed without concrete changelog entries or same-version source changes; publication requires release notes.')", ''],
+  ]
+  for (const [path, marker, replacement] of mutations) {
+    const files = await loadContractFiles()
+    assert.ok(files.get(path).includes(marker), marker)
+    files.set(path, files.get(path).replace(marker, replacement))
+    const violations = await verifyReleasePipelineContract('.', { readText: readerFor(files) })
+    assert.ok(violations.some((entry) => entry.code === 'sync.repository_notes'), path + ': ' + marker)
+  }
+})
+
 test('contract requires the permanent notification overlay and feature revision release gates', async () => {
   const workflowPath = '.github/workflows/upstream-theme-sync.yml'
   for (const [marker, replacement, code] of [

@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { changelogChanges, concreteSubjects, composeReleaseNotes, featureIntegrationNotes, previousReleaseTag } from "./lib/release-notes.mjs"
+import { canvasNotesFromRevisions, concreteSubjects, composeReleaseNotes, featureIntegrationNotes, previousReleaseTag, reviewedRepositoryNotes } from "./lib/release-notes.mjs"
 
 const env = process.env
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
@@ -33,6 +33,7 @@ try {
 const previousUpstream = git('.', 'show', baseRef + ':.apophis-upstream-sha')
 const canvasRoot = path.resolve("integrations/infinite-canvas")
 let canvas = ""
+let canvasSourceVersion = ""
 if (previousCanvas !== env.CURRENT_CANVAS_SHA) {
   if (!/^[0-9a-f]{40}$/.test(previousCanvas || "") || !/^[0-9a-f]{40}$/.test(env.CURRENT_CANVAS_SHA || "")) {
     throw new Error("Canvas changelog requires both immutable source revisions.")
@@ -42,19 +43,23 @@ if (previousCanvas !== env.CURRENT_CANVAS_SHA) {
   } catch {
     git(canvasRoot, "fetch", "--depth=1", "origin", previousCanvas)
   }
-  canvas = changelogChanges(
-    git(canvasRoot, "show", `${previousCanvas}:CHANGELOG.md`),
-    git(canvasRoot, "show", `${env.CURRENT_CANVAS_SHA}:CHANGELOG.md`),
-  )
-  if (!canvas) throw new Error("Canvas changed without concrete changelog entries; publication requires release notes.")
+  const sourceNotes = canvasNotesFromRevisions({
+    git, canvasRoot, previousCanvas, currentCanvas: env.CURRENT_CANVAS_SHA,
+    previousChangelog: git(canvasRoot, "show", `${previousCanvas}:CHANGELOG.md`),
+    currentChangelog: git(canvasRoot, "show", `${env.CURRENT_CANVAS_SHA}:CHANGELOG.md`),
+  })
+  canvas = sourceNotes.canvas
+  canvasSourceVersion = sourceNotes.canvasSourceVersion
 }
 let repository = ""
+let repositoryCommits = []
 if (env.RELEASE_KIND === "repository" || previousUpstream === env.UPSTREAM_SHA) {
   const base = previousRepository
   const head = env.CURRENT_REPOSITORY_SHA
   if (!/^[0-9a-f]{40}$/.test(base || "") || !/^[0-9a-f]{40}$/.test(head || "")) throw new Error("Repository notes require the last published revision.")
   if (repositoryBaselineFromMetadata) git(".", "merge-base", "--is-ancestor", base, head)
   repository = concreteSubjects(git(".", "log", "--reverse", "--format=%s", `${base}..${head}`).split("\n"))
+  repositoryCommits = git('.', 'rev-list', `${base}..${head}`).split('\n').filter(Boolean)
 }
 const upstream = env.RELEASE_KIND === "upstream" && previousUpstream !== env.UPSTREAM_SHA
   ? readFileSync(path.join(generated, ".apophis-upstream-release-notes.md"), "utf8") : ""
@@ -62,13 +67,13 @@ const featureMetadata = (file) => existsSync(path.join(generated, file)) ? readF
 const previousFeatureMetadata = (file) => {
   try { return git('.', 'show', baseRef + ':' + file) } catch { return '' }
 }
-const integrations = featureIntegrationNotes({
+const integrations = [...featureIntegrationNotes({
   qqbotSource: featureMetadata('.apophis-qqbot-source-sha'),
   previousQQbotSource: previousFeatureMetadata('.apophis-qqbot-source-sha'),
   notificationSource: featureMetadata('.apophis-balance-notification-source-sha'),
   previousNotificationSource: previousFeatureMetadata('.apophis-balance-notification-source-sha'),
   repository: env.GITHUB_REPOSITORY,
-})
-const body = composeReleaseNotes({ upstream, canvas, repository, integrations, canvasTag: env.CANVAS_RELEASE_TAG || "" })
+}), ...reviewedRepositoryNotes(repositoryCommits)]
+const body = composeReleaseNotes({ upstream, canvas, repository, integrations, canvasTag: env.CANVAS_RELEASE_TAG || "", canvasSourceVersion })
 writeFileSync(path.join(generated, ".apophis-release-title"), `Sub2Aouter ${env.RELEASE_VERSION}\n`, "utf8")
 writeFileSync(path.join(generated, ".apophis-release-notes.md"), body, "utf8")

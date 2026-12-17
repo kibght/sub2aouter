@@ -87,6 +87,34 @@ function hasPinnedCanvasFreshnessCheck(workflow, sourceSha) {
   ]) && !guard.includes('--apply')
 }
 
+function hasConcreteCanvasNotes(writer, library) {
+  const start = library.indexOf('export function canvasNotesFromRevisions(')
+  const end = library.indexOf('\nexport function ', start + 1)
+  const helper = start < 0 ? '' : library.slice(start, end < 0 ? undefined : end)
+  return /import \{[^}]*\bcanvasNotesFromRevisions\b[^}]*\} from ["']\.\/lib\/release-notes\.mjs["']/.test(writer) &&
+    hasOrderedMarkers(writer, [
+      'const sourceNotes = canvasNotesFromRevisions({',
+      'git, canvasRoot, previousCanvas, currentCanvas: env.CURRENT_CANVAS_SHA,',
+      'previousChangelog: git(canvasRoot, "show",',
+      'currentChangelog: git(canvasRoot, "show",',
+      'canvas = sourceNotes.canvas',
+      'canvasSourceVersion = sourceNotes.canvasSourceVersion',
+      'composeReleaseNotes({ upstream, canvas, repository, integrations, canvasTag:',
+      'canvasSourceVersion })',
+    ]) &&
+    hasOrderedMarkers(helper, [
+      "const sameVersion = previousVersion.replace(/^v/, '') === currentVersion.replace(/^v/, '')",
+      'let canvas = changelogChanges(previousChangelog, currentChangelog)',
+      'if (!canvas && sameVersion) {',
+      "git(canvasRoot, 'merge-base', '--is-ancestor', previousCanvas, currentCanvas)",
+      "const changed = git(canvasRoot, 'diff', '--name-only', previousCanvas, currentCanvas)",
+      "if (changed) canvas = concreteCanvasSubjects(git(canvasRoot, 'log', '--reverse', '--format=%s',",
+      "`${previousCanvas}..${currentCanvas}`",
+      "if (!canvas) throw new Error('Canvas changed without concrete changelog entries or same-version source changes; publication requires release notes.')",
+      "return { canvas, canvasSourceVersion: sameVersion ? currentVersion : '' }",
+    ])
+}
+
 function manifestHasPatch(manifest, target, sentinel) {
   return (manifest.patches || []).some(
     (entry) => entry.target === target && entry.sentinel === sentinel,
@@ -232,7 +260,10 @@ export async function verifyReleasePipelineContract(root = '.', options = {}) {
     'Explicit repository releases must build the checked out main commit without fetching upstream source.')
   check('sync.repository_checkout', syncPath, hasPattern(sync, /name: Checkout theme source[\s\S]{0,300}ref: main/) && !sync.includes("github.event_name == 'push'"), 'Manual and coordinated publication must checkout main explicitly.')
   check('sync.repository_source_sha', syncPath, sync.includes('RELEASE_SOURCE_SHA="$(git rev-parse HEAD)"') && !sync.includes('RELEASE_SOURCE_SHA="${{ github.sha }}"'), 'Repository release metadata must come from the commit actually checked out and built.')
-  check('sync.repository_notes', syncPath, sync.includes('Compose concrete release notes') && (files.get('scripts/write-release-notes.mjs') || '').includes('changelogChanges'), 'Repository and Canvas publications must include concrete changelog entries.')
+  check('sync.repository_notes', syncPath,
+    sync.includes('Compose concrete release notes') &&
+    hasConcreteCanvasNotes(files.get('scripts/write-release-notes.mjs') || '', files.get('scripts/lib/release-notes.mjs') || ''),
+    'Repository and Canvas publications must include concrete changelog entries or verified same-version forward source changes.')
   check('sync.release_version', syncPath,
     sync.includes('LATEST_RELEASE_VERSION') &&
     sync.includes('repos/${GITHUB_REPOSITORY}/releases/latest') &&
