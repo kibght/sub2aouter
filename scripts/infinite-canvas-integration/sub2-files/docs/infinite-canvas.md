@@ -69,6 +69,10 @@ node scripts/apply-sub2-infinite-canvas-integration.mjs --root <generated-root>
 
 A marker mismatch fails the workflow before the generated snapshot or `latest` can move. Release discovery is read once and fails closed; missing published Releases and API failures stop the run.
 
+Manually running `Sync Upstream With Apophis Theme` with the default inputs first calls the Canvas synchronization workflow, waits for its validation, full CI, and merge when an update is available, then synchronizes Sub2API and uses the unified build and publication steps. An unchanged Canvas Release continues directly to Sub2API. A failed or cancelled Canvas sync blocks the remaining upstream sync.
+
+The hourly coordinator dispatches this workflow with `scheduled_round=true` after checking Canvas, so that path skips a second Canvas sync. `repository_release=true` keeps its existing meaning: publish the current repository source without synchronizing either upstream. The reusable Canvas call sets `skip_release_dispatch=true` and returns to its caller instead of dispatching another release round.
+
 ### Infinite Canvas
 
 The hourly Canvas coordinator uses `scripts/sync-infinite-canvas.mjs` to track published `basketikun/infinite-canvas` Releases only. Each round pins one release tag and commit SHA; missing Releases, API failures, moved tags, downgrades, and unrelated history stop the run.

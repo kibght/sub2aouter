@@ -25,10 +25,18 @@ concurrency:
 permissions:
   actions: write
   contents: write
+  pull-requests: write
   packages: write
   issues: write
 
 jobs:
+  sync-canvas:
+    if: ${{ inputs.repository_release != true && inputs.scheduled_round != true }}
+    uses: ./.github/workflows/infinite-canvas-upstream-sync.yml
+    with:
+      skip_release_dispatch: true
+    secrets: inherit
+
   sync-build-publish:
     needs: sync-repository-code
     if: ${{ !cancelled() && (needs.sync-repository-code.result == 'success' || (inputs.repository_release == true && needs.sync-repository-code.result == 'skipped')) }}
@@ -993,7 +1001,8 @@ jobs:
           test "$(retry_with_backoff 4 10 image_digest "${IMAGE}:latest")" = "$VERSION_DIGEST"
 
   sync-repository-code:
-    if: ${{ inputs.repository_release != true }}
+    needs: sync-canvas
+    if: ${{ !cancelled() && inputs.repository_release != true && (needs.sync-canvas.result == 'success' || (inputs.scheduled_round == true && needs.sync-canvas.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     outputs:
@@ -1063,7 +1072,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   summary:
-    needs: [sync-build-publish, binary-release, promote-latest, sync-repository-code]
+    needs: [sync-build-publish, binary-release, promote-latest, sync-repository-code, sync-canvas]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1076,6 +1085,7 @@ jobs:
           BINARY_RESULT: ${{ needs.binary-release.result }}
           PROMOTE_RESULT: ${{ needs.promote-latest.result }}
           REPOSITORY_SYNC_RESULT: ${{ needs.sync-repository-code.result }}
+          CANVAS_SYNC_RESULT: ${{ needs.sync-canvas.result }}
         shell: bash
         run: |
           {
@@ -1087,12 +1097,13 @@ jobs:
             echo "- Binary publication: \`${BINARY_RESULT}\`"
             echo "- Latest promotion: \`${PROMOTE_RESULT}\`"
             echo "- Repository code sync: \`${REPOSITORY_SYNC_RESULT}\`"
+            echo "- Infinite Canvas sync: \`${CANVAS_SYNC_RESULT}\`"
             echo "- Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           } >> "$GITHUB_STEP_SUMMARY"
 
   alert-failure:
-    needs: [sync-build-publish, binary-release, promote-latest, sync-repository-code]
-    if: ${{ always() && (needs.sync-build-publish.result == 'failure' || needs.binary-release.result == 'failure' || needs.promote-latest.result == 'failure' || needs.sync-repository-code.result == 'failure') }}
+    needs: [sync-build-publish, binary-release, promote-latest, sync-repository-code, sync-canvas]
+    if: ${{ always() && (needs.sync-build-publish.result == 'failure' || needs.binary-release.result == 'failure' || needs.promote-latest.result == 'failure' || needs.sync-repository-code.result == 'failure' || needs.sync-canvas.result == 'failure') }}
     uses: ./.github/workflows/automation-alert.yml
     with:
       workflow_name: Sync Upstream With Apophis Theme
@@ -1100,6 +1111,7 @@ jobs:
       summary: >-
         source=${{ needs.sync-build-publish.result }}, binary=${{ needs.binary-release.result }},
         promote-latest=${{ needs.promote-latest.result }}, repository-code=${{ needs.sync-repository-code.result }},
+        canvas=${{ needs.sync-canvas.result }},
         version=${{ needs.sync-build-publish.outputs.release_version }}.
       run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     secrets: inherit

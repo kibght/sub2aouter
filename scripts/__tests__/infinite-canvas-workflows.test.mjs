@@ -2,6 +2,89 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
+function workflowJob(workflow, name) {
+  const normalized = workflow.replaceAll('\r\n', '\n')
+  const marker = `  ${name}:\n`
+  const start = normalized.indexOf(marker)
+  assert.ok(start >= 0, `Missing workflow job: ${name}`)
+  return normalized.slice(start).split(/\n(?=  [\w-]+:\n)/)[0]
+}
+
+function jobRuns(job, { inputs = {}, needs = {}, cancelled = false } = {}) {
+  const match = /^    if: \$\{\{ (.+) \}\}$/m.exec(job)
+  assert.ok(match, 'An explicit workflow condition is required')
+  const expression = match[1].replace(/\bneeds\.([\w-]+)/g, 'needs["$1"]')
+  return new Function('inputs', 'needs', 'cancelled', 'always', `return (${expression})`)(
+    inputs, needs, () => cancelled, () => true,
+  )
+}
+
+test('manual Sub2 synchronization awaits Canvas and blocks failed or cancelled updates', async () => {
+  const workflow = await readFile('.github/workflows/upstream-theme-sync.yml', 'utf8')
+  const canvas = workflowJob(workflow, 'sync-canvas')
+  const repository = workflowJob(workflow, 'sync-repository-code')
+  const publish = workflowJob(workflow, 'sync-build-publish')
+
+  assert.equal(jobRuns(canvas), true)
+  assert.match(canvas, /uses: \.\/\.github\/workflows\/infinite-canvas-upstream-sync\.yml/)
+  assert.match(canvas, /skip_release_dispatch: true/)
+  assert.match(repository, /^    needs: sync-canvas$/m)
+  assert.match(publish, /^    needs: sync-repository-code$/m)
+  assert.equal(jobRuns(repository, { needs: { 'sync-canvas': { result: 'success' } } }), true)
+  for (const result of ['failure', 'cancelled', 'skipped']) {
+    assert.equal(jobRuns(repository, { needs: { 'sync-canvas': { result } } }), false, result)
+  }
+  for (const result of ['failure', 'cancelled', 'skipped']) {
+    assert.equal(jobRuns(publish, { needs: { 'sync-repository-code': { result } } }), false, result)
+  }
+  assert.equal(jobRuns(repository, { cancelled: true, needs: { 'sync-canvas': { result: 'success' } } }), false)
+})
+
+test('coordinated rounds skip duplicate Canvas sync while repository releases retain their source', async () => {
+  const workflow = await readFile('.github/workflows/upstream-theme-sync.yml', 'utf8')
+  const canvas = workflowJob(workflow, 'sync-canvas')
+  const repository = workflowJob(workflow, 'sync-repository-code')
+  const publish = workflowJob(workflow, 'sync-build-publish')
+  const scheduled = { scheduled_round: true }
+  const repositoryRelease = { repository_release: true }
+
+  assert.equal(jobRuns(canvas, { inputs: scheduled }), false)
+  assert.equal(jobRuns(repository, { inputs: scheduled, needs: { 'sync-canvas': { result: 'skipped' } } }), true)
+  for (const result of ['failure', 'cancelled']) {
+    assert.equal(jobRuns(repository, { inputs: scheduled, needs: { 'sync-canvas': { result } } }), false)
+  }
+  assert.equal(jobRuns(publish, { inputs: scheduled, needs: { 'sync-repository-code': { result: 'success' } } }), true)
+  assert.equal(jobRuns(canvas, { inputs: repositoryRelease }), false)
+  assert.equal(jobRuns(repository, { inputs: repositoryRelease, needs: { 'sync-canvas': { result: 'skipped' } } }), false)
+  assert.equal(jobRuns(publish, { inputs: repositoryRelease, needs: { 'sync-repository-code': { result: 'skipped' } } }), true)
+  assert.equal(jobRuns(publish, { inputs: repositoryRelease, cancelled: true, needs: { 'sync-repository-code': { result: 'skipped' } } }), false)
+})
+
+test('reusable Canvas sync returns to Sub2 without dispatching a recursive release round', async () => {
+  const workflow = await readFile('.github/workflows/infinite-canvas-upstream-sync.yml', 'utf8')
+  const dispatch = workflowJob(workflow, 'dispatch-release')
+  assert.match(workflow, /workflow_call:\n    inputs:\n      skip_release_dispatch:[\s\S]*type: boolean/)
+  for (const changed of ['true', 'false']) {
+    const needs = {
+      update: { result: 'success', outputs: { changed } },
+      'full-ci': { result: changed === 'true' ? 'success' : 'skipped' },
+      merge: { result: changed === 'true' ? 'success' : 'skipped' },
+    }
+    assert.equal(jobRuns(dispatch, { needs }), true, `Standalone Canvas check: ${changed}`)
+    assert.equal(jobRuns(dispatch, { inputs: { skip_release_dispatch: true }, needs }), false)
+  }
+  const needs = {
+    update: { result: 'success', outputs: { changed: 'true' } },
+    'full-ci': { result: 'success' },
+    merge: { result: 'success' },
+  }
+  for (const job of ['update', 'full-ci', 'merge']) {
+    for (const result of ['failure', 'cancelled', 'skipped']) {
+      assert.equal(jobRuns(dispatch, { needs: { ...needs, [job]: { ...needs[job], result } } }), false, `${job}: ${result}`)
+    }
+  }
+})
+
 test('Sub2 upstream releases carry and verify the Infinite Canvas integration', async () => {
   const workflow = await readFile('.github/workflows/upstream-theme-sync.yml', 'utf8')
   assert.match(workflow, /git rev-parse HEAD:integrations\/infinite-canvas/)

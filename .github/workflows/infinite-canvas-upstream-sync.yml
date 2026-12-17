@@ -2,6 +2,13 @@ name: Sync Infinite Canvas Upstream
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      skip_release_dispatch:
+        description: Return to the calling sync workflow without dispatching another release round
+        required: false
+        default: false
+        type: boolean
   schedule:
     - cron: '17 * * * *'
 
@@ -150,7 +157,7 @@ jobs:
 
   dispatch-release:
     needs: [update, full-ci, merge]
-    if: ${{ always() && needs.update.result == 'success' && (needs.update.outputs.changed == 'false' || (needs.update.outputs.changed == 'true' && needs.full-ci.result == 'success' && needs.merge.result == 'success')) }}
+    if: ${{ always() && inputs.skip_release_dispatch != true && needs.update.result == 'success' && (needs.update.outputs.changed == 'false' || (needs.update.outputs.changed == 'true' && needs.full-ci.result == 'success' && needs.merge.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
