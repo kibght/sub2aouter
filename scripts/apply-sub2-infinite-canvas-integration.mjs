@@ -516,33 +516,63 @@ func isAPIRoutePath(c *gin.Context) bool {
     check
   )
 
-  const embedFile = path.join(resolvedRoot, 'backend/internal/web/embed_on.go')
+  await patchCanvasEmbeddedFrontend(path.join(resolvedRoot, 'backend/internal/web/embed_on.go'), check)
+
   await ensureReplace(
-    embedFile,
-    `\t\t// For index.html or SPA routes, serve with injected settings
-\t\tif cleanPath == "index.html" || !s.fileExists(cleanPath) {
-\t\t\ts.serveIndexHTML(c)
+    path.join(resolvedRoot, 'backend/internal/web/static_cache_test.go'),
+    '\t\t{name: "fingerprinted_js", path: "assets/index-AbCd1234.js", want: true},\n',
+    '\t\t{name: "fingerprinted_js", path: "assets/index-AbCd1234.js", want: true},\n\t\t{name: "canvas_fingerprinted_js", path: "canvas-app/assets/index-AbCd1234.js", want: true},\n',
+    'canvas_fingerprinted_js',
+    check
+  )
+
+  await ensureReplace(
+    path.join(resolvedRoot, 'backend/internal/web/static_cache.go'),
+    'if !strings.HasPrefix(cleanPath, "assets/") {',
+    'if !strings.HasPrefix(cleanPath, "assets/") && !strings.HasPrefix(cleanPath, "canvas-app/assets/") {',
+    'strings.HasPrefix(cleanPath, "canvas-app/assets/")',
+    check
+  )
+
+  await patchDockerfile(path.join(resolvedRoot, 'Dockerfile'), check)
+  await patchDockerfile(path.join(resolvedRoot, 'deploy/Dockerfile'), check)
+}
+
+export async function patchCanvasSPAFallback(embedFile, check = false) {
+  const content = await readFile(embedFile, 'utf8')
+  const fallback = `\t\t\ts.serveIndexHTML(c)
 \t\t\treturn
 \t\t}
-`,
-    `\t\t// For index.html or SPA routes, serve the correct application shell.
-\t\tif cleanPath == "index.html" {
-\t\t\ts.serveIndexHTML(c)
-\t\t\treturn
-\t\t}
-\t\tif !s.fileExists(cleanPath) {
-\t\t\tindexPath, canvas := resolveEmbeddedSPARequest(path)
+`
+  const canvas = `\t\t\tindexPath, canvas := resolveEmbeddedSPARequest(path)
 \t\t\tif canvas {
 \t\t\t\ts.serveStaticHTML(c, indexPath)
 \t\t\t\treturn
 \t\t\t}
-\t\t\ts.serveIndexHTML(c)
-\t\t\treturn
-\t\t}
-`,
-    's.serveStaticHTML(c, indexPath)',
-    check
-  )
+`
+  const sentinel = 's.serveStaticHTML(c, indexPath)'
+  if (content.includes('serveMissingAsset(c)')) {
+    // Keep overrides and missing-asset responses ahead of the SPA fallback.
+    const assetGuard = `\t\tif !s.fileExists(cleanPath) {
+\t\t\tif isEmbeddedAssetPath(cleanPath) {
+\t\t\t\tserveMissingAsset(c)
+\t\t\t\treturn
+\t\t\t}
+`
+    return ensureReplace(embedFile, assetGuard + fallback, assetGuard + canvas + fallback, sentinel, check)
+  }
+  const legacy = `\t\t// For index.html or SPA routes, serve with injected settings
+\t\tif cleanPath == "index.html" || !s.fileExists(cleanPath) {
+`
+  const split = `\t\t// For index.html or SPA routes, serve the correct application shell.
+\t\tif cleanPath == "index.html" {
+${fallback}\t\tif !s.fileExists(cleanPath) {
+`
+  return ensureReplace(embedFile, legacy + fallback, split + canvas + fallback, sentinel, check)
+}
+
+export async function patchCanvasEmbeddedFrontend(embedFile, check = false) {
+  await patchCanvasSPAFallback(embedFile, check)
   await ensureReplace(
     embedFile,
     `func (s *FrontendServer) fileExists(path string) bool {
@@ -640,25 +670,6 @@ func serveHTMLFile(c *gin.Context, fsys fs.FS, indexPath string) {
     'Apply the request nonce to the selected SPA shell.',
     check
   )
-
-  await ensureReplace(
-    path.join(resolvedRoot, 'backend/internal/web/static_cache_test.go'),
-    '\t\t{name: "fingerprinted_js", path: "assets/index-AbCd1234.js", want: true},\n',
-    '\t\t{name: "fingerprinted_js", path: "assets/index-AbCd1234.js", want: true},\n\t\t{name: "canvas_fingerprinted_js", path: "canvas-app/assets/index-AbCd1234.js", want: true},\n',
-    'canvas_fingerprinted_js',
-    check
-  )
-
-  await ensureReplace(
-    path.join(resolvedRoot, 'backend/internal/web/static_cache.go'),
-    'if !strings.HasPrefix(cleanPath, "assets/") {',
-    'if !strings.HasPrefix(cleanPath, "assets/") && !strings.HasPrefix(cleanPath, "canvas-app/assets/") {',
-    'strings.HasPrefix(cleanPath, "canvas-app/assets/")',
-    check
-  )
-
-  await patchDockerfile(path.join(resolvedRoot, 'Dockerfile'), check)
-  await patchDockerfile(path.join(resolvedRoot, 'deploy/Dockerfile'), check)
 }
 
 async function main() {

@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import process from 'node:process'
+import { patchCanvasEmbeddedFrontend } from './apply-sub2-infinite-canvas-integration.mjs'
 import { resolveWireConflict } from './lib/upstream-wire-merge.mjs'
 
 const ROOT = path.resolve(process.argv[2] || '.')
@@ -38,7 +39,8 @@ const GO_IMAGE_PATTERN = /\bgolang:\d+\.\d+\.\d+-alpine(?=[\s"']|$)/g
 const CONTENT_MODERATION_CACHE_TEST = 'backend/internal/service/content_moderation_runtime_cache_test.go'
 const GROUP_DUPLICATE_TEST = 'frontend/src/views/admin/__tests__/GroupsView.duplicate.spec.ts'
 const CHANNEL_MONITOR_GROK_TEST = 'frontend/src/views/admin/__tests__/ChannelMonitorView.grok.spec.ts'
-const KNOWN_UPSTREAM_TEST_CONFLICTS = new Set([CONTENT_MODERATION_CACHE_TEST, GROUP_DUPLICATE_TEST, CHANNEL_MONITOR_GROK_TEST])
+const EMBED_FRONTEND = 'backend/internal/web/embed_on.go'
+const KNOWN_UPSTREAM_CONFLICTS = new Set([EMBED_FRONTEND, CONTENT_MODERATION_CACHE_TEST, GROUP_DUPLICATE_TEST, CHANNEL_MONITOR_GROK_TEST])
 
 function runGit(args, { input, quiet = false, allowFailure = false } = {}) {
   const result = spawnSync('git', args, {
@@ -177,14 +179,33 @@ function addContentModerationTestCleanup(source) {
   return source
 }
 
-async function resolveKnownUpstreamTestConflicts(conflicts, baseSha, upstreamSha) {
-  if (conflicts.length === 0 || conflicts.some((file) => !KNOWN_UPSTREAM_TEST_CONFLICTS.has(file))) {
+async function resolveKnownUpstreamConflicts(conflicts, baseSha, upstreamSha) {
+  if (conflicts.length === 0 || conflicts.some((file) => !KNOWN_UPSTREAM_CONFLICTS.has(file))) {
     throw new Error(`Upstream patch has unresolved conflicts: ${conflicts.join(', ') || 'unknown files'}.`)
   }
 
   for (const file of conflicts) {
     const baseText = gitBlob(baseSha, file)
     const upstreamText = gitBlob(upstreamSha, file)
+    if (file === EMBED_FRONTEND) {
+      // Replay only when the Canvas patch accounts for every local edit.
+      const temp = await mkdtemp(path.join(os.tmpdir(), 'sub2api-embed-'))
+      const candidate = path.join(temp, 'embed_on.go')
+      try {
+        await writeFile(candidate, baseText)
+        await patchCanvasEmbeddedFrontend(candidate)
+        if (!sameSource(await readFile(candidate, 'utf8'), gitBlob('HEAD', file))) {
+          throw new Error('Unexpected local embedded frontend changes.')
+        }
+        await writeFile(candidate, upstreamText)
+        await patchCanvasEmbeddedFrontend(candidate)
+        await writeFile(path.join(ROOT, file), await readFile(candidate))
+      } finally {
+        await rm(temp, { recursive: true, force: true })
+      }
+      runGit(['add', '--', file])
+      continue
+    }
     runGit(['checkout', '--ours', '--', file])
 
     if (file === CONTENT_MODERATION_CACHE_TEST) {
@@ -373,7 +394,7 @@ async function main() {
     if (applyResult.status !== 0) {
       const conflicts = gitText(['diff', '--name-only', '--diff-filter=U']).split(/\r?\n/).filter(Boolean)
       try {
-        await resolveKnownUpstreamTestConflicts(conflicts, baseSha, upstreamSha)
+        await resolveKnownUpstreamConflicts(conflicts, baseSha, upstreamSha)
       } catch (error) {
         if (applyResult.stderr?.length) process.stderr.write(applyResult.stderr)
         throw new Error(`git apply --3way --index failed with exit code ${applyResult.status}: ${error.message}`)

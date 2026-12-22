@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { patchDockerfile } from '../apply-sub2-infinite-canvas-integration.mjs'
+import { patchCanvasSPAFallback, patchDockerfile } from '../apply-sub2-infinite-canvas-integration.mjs'
 
 import {
   applyInfiniteCanvasPatches,
@@ -231,4 +231,28 @@ test('infinite canvas adapter accepts the translated v0.14 home button', async (
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('Canvas SPA fallback keeps missing assets ahead of both application shells', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'canvas-assets-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = path.join(root, 'embed_on.go')
+  const guard = [
+    '\t\tif !s.fileExists(cleanPath) {',
+    '\t\t\tif isEmbeddedAssetPath(cleanPath) {',
+    '\t\t\t\tserveMissingAsset(c)',
+    '\t\t\t\treturn',
+    '\t\t\t}',
+    '',
+  ].join('\n')
+  const fallback = '\t\t\ts.serveIndexHTML(c)\n\t\t\treturn\n\t\t}\n'
+  await writeFile(file, guard + fallback)
+  assert.equal(await patchCanvasSPAFallback(file), true)
+  const result = await readFile(file, 'utf8')
+  assert.ok(result.startsWith(guard))
+  assert.match(result.slice(guard.length), /resolveEmbeddedSPARequest\(path\)[\s\S]*s\.serveStaticHTML\(c, indexPath\)/)
+  assert.ok(result.endsWith(fallback))
+  assert.equal(await patchCanvasSPAFallback(file, true), false)
+  await writeFile(file, result.replace('isEmbeddedAssetPath(cleanPath)', 'false'))
+  await assert.rejects(patchCanvasSPAFallback(file), /integration drift/)
 })
