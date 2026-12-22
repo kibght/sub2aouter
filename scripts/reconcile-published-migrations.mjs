@@ -2,7 +2,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { lstatSync, readFileSync, readdirSync, renameSync } from 'node:fs'
+import { lstatSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TextDecoder } from 'node:util'
@@ -102,9 +102,26 @@ export function reconcilePublishedMigrations({ root = '.', baseline, allowMissin
   if (checkOnly && renames.length > 0) {
     fail('Migration filenames must be reconciled: ' + renames.map(({ from, to }) => from + ' -> ' + to).join(', '))
   }
+  // Binding tests are generated before the final SQL filenames are restored.
+  const bindingsTest = 'bot_bindings_migration_test.go'
+  const testPath = path.join(directory, bindingsTest)
+  let updatedTest
+  if (!allowMissing && readdirSync(directory).includes(bindingsTest)) {
+    if (!lstatSync(testPath).isFile()) fail('Expected a regular file: ' + bindingsTest)
+    const original = readFileSync(testPath, 'utf8')
+    const updated = original.replace(/FS\.ReadFile\("\d+[a-z]*_(bot_bindings(?:_scope_unique_to_user)?)\.sql"\)/g, (call, description) => {
+      const publishedFile = publishedByDescription.get(description)
+      return publishedFile ? 'FS.ReadFile("' + publishedFile.name + '")' : call
+    })
+    if (updated !== original) {
+      if (checkOnly) fail('Binding migration test references stale SQL filenames')
+      updatedTest = updated
+    }
+  }
   if (!checkOnly) {
     // All identities and collisions are checked before the first rename.
     for (const { from, to } of renames) renameSync(path.join(directory, from), path.join(directory, to))
+    if (updatedTest !== undefined) writeFileSync(testPath, updatedTest)
   }
   return { baseline, renames, missing, publishedCount: published.length }
 }

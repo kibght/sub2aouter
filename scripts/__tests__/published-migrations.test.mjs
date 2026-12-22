@@ -211,3 +211,26 @@ test('release workflow freezes its published baseline and reconciles before feat
   ])
   assert.doesNotMatch(finalStep, /--allow-missing/)
 })
+
+test('bot binding tests follow restored SQL names after upstream takes the next number', (t) => {
+  const f = fixture(t)
+  const name = 'bot_bindings_migration_test.go'
+  const stale = 'FS.ReadFile("254_bot_bindings.sql")\nFS.ReadFile("255_bot_bindings_scope_unique_to_user.sql")\n'
+  const expected = 'FS.ReadFile("253_bot_bindings.sql")\nFS.ReadFile("254_bot_bindings_scope_unique_to_user.sql")\n'
+  f.replace({
+    '247_scoped_admin_api_keys.sql': publishedSQL['247_scoped_admin_api_keys.sql'],
+    '253_group_image_price_8k.sql': 'SELECT 1;\n',
+    '254_bot_bindings.sql': publishedSQL['253_bot_bindings.sql'],
+    '255_bot_bindings_scope_unique_to_user.sql': publishedSQL['254_bot_bindings_scope_unique_to_user.sql'],
+    '256_bot_checkins.sql': publishedSQL['255_bot_checkins.sql'],
+    [name]: stale,
+  })
+  assert.equal(f.run().renames.length, 3)
+  assert.equal(f.snapshot().get(name).toString(), expected)
+  assert.equal(f.run({ checkOnly: true }).renames.length, 0)
+  f.put(name, stale)
+  assert.throws(() => f.run({ checkOnly: true }), /stale SQL filenames/)
+  assert.equal(f.snapshot().get(name).toString(), stale)
+  f.run()
+  assert.equal(f.snapshot().get(name).toString(), expected)
+})
