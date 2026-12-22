@@ -208,6 +208,8 @@ test('repository pointer patches preserve the official update flow', async () =>
     '})',
     '',
     'onBeforeUnmount(() => {',
+    '  restarting.value = false',
+    '  stopRestartPolling?.()',
     "  document.removeEventListener('click', handleClickOutside)",
     '})',
     '',
@@ -241,6 +243,8 @@ test('repository pointer patches preserve the official update flow', async () =>
   assert.match(badge, /const GITHUB_REPO = 'kibght\/sub2aouter'/)
   assert.match(badge, /const DOCKER_IMAGE = 'ghcr\.io\/kibght\/sub2aouter'/)
   assert.match(badge, /const isReleaseBuild = computed\(\(\) => buildType\.value === 'release'\)/)
+  assert.ok(badge.endsWith(officialBadge.slice(officialBadge.indexOf('onMounted('))))
+  assert.equal((await applyTheme({ root, overlay })).changed, false)
   assert.match(service, /githubRepo     = "kibght\/sub2aouter"/)
 
   const staleRoot = await mkdtemp(path.join(os.tmpdir(), 'sub2api-stale-update-root-'))
@@ -262,6 +266,8 @@ test('repository pointer patches preserve the official update flow', async () =>
     'const { copied, copyToClipboard } = useClipboard()',
     stateMigration.marker,
     lifecycleMigration.marker,
+    "  document.removeEventListener('click', handleClickOutside)",
+    '})',
     '',
   ].join('\n')
   await writeFile(path.join(staleRoot, 'frontend/src/components/common/VersionBadge.vue'), staleBadge)

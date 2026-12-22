@@ -547,9 +547,9 @@
     {
       "target": "frontend/src/components/common/VersionBadge.vue",
       "operation": "replace",
-      "marker": "onMounted(() => {\n  if (isAdmin.value) {\n    // Use cached version if available, otherwise fetch\n    void appStore.fetchVersion(false)\n    versionRefreshInterval = window.setInterval(() => {\n      if (isAdmin.value) {\n        void appStore.fetchVersion(true)\n      }\n    }, VERSION_REFRESH_INTERVAL_MS)\n  }\n  document.addEventListener('click', handleClickOutside)\n})\n\nonBeforeUnmount(() => {\n  if (versionRefreshInterval !== undefined) {\n    window.clearInterval(versionRefreshInterval)\n  }\n  document.removeEventListener('click', handleClickOutside)\n})",
+      "marker": "onMounted(() => {\n  if (isAdmin.value) {\n    // Use cached version if available, otherwise fetch\n    void appStore.fetchVersion(false)\n    versionRefreshInterval = window.setInterval(() => {\n      if (isAdmin.value) {\n        void appStore.fetchVersion(true)\n      }\n    }, VERSION_REFRESH_INTERVAL_MS)\n  }\n  document.addEventListener('click', handleClickOutside)\n})\n\nonBeforeUnmount(() => {\n  if (versionRefreshInterval !== undefined) {\n    window.clearInterval(versionRefreshInterval)\n  }",
       "source": "patches/version-badge-official-lifecycle.txt",
-      "sentinel": "onMounted(() => {\n  if (isAdmin.value) {\n    // Use cached version if available, otherwise fetch\n    appStore.fetchVersion(false)\n  }\n  document.addEventListener('click', handleClickOutside)\n})\n\nonBeforeUnmount(() => {\n  document.removeEventListener('click', handleClickOutside)\n})"
+      "sentinel": "onMounted(() => {\n  if (isAdmin.value) {\n    // Use cached version if available, otherwise fetch\n    appStore.fetchVersion(false)\n  }\n  document.addEventListener('click', handleClickOutside)\n})\n\nonBeforeUnmount(() => {"
     },
     {
       "target": "frontend/src/views/user/RedeemView.vue",
