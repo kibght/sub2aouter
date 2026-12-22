@@ -6,7 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { composeSharedConflicts, migrateBotRoutePaths, HELPER_FILES, MANIFEST_PATH } from '../apply-qqbot-website.mjs'
+import { composeLotteryLifecycle, composeSharedConflicts, migrateBotRoutePaths, HELPER_FILES, MANIFEST_PATH } from '../apply-qqbot-website.mjs'
 
 const scriptPath = fileURLToPath(new URL('../apply-qqbot-website.mjs', import.meta.url))
 const testPath = fileURLToPath(import.meta.url)
@@ -561,4 +561,43 @@ test('requires every carried QQ balance feature before keeping the generated fil
 
   assert.throws(() => f.run(), /Three-way merge conflict/)
   assert.deepEqual(await f.snapshot(), before)
+})
+
+test('lottery worker joins the background lifecycle exactly once', () => {
+  const file = 'backend/cmd/server/wire_gen.go'
+  const plugin = '\tpluginManager *service.PluginManager,\n'
+  const cleanup = 'func provideCleanup(\n' + plugin + ') func() {\n'
+  const base = '\tv := provideCleanup(client, pluginManager)\n' + cleanup + '\t\tparallelSteps := []cleanupStep{\n'
+  const theirs = base.replace('pluginManager)', 'pluginManager, botLotteryService)')
+    .replace(plugin, plugin + '\tbotLottery *service.BotLotteryService,\n') + [
+      '\t\t\t{"BotLotteryService", func() error {',
+      '\t\t\t\tif botLottery != nil {',
+      '\t\t\t\t\tbotLottery.Stop()',
+      '\t\t\t\t}',
+      '\t\t\t\treturn nil',
+      '\t\t\t}},',
+      '',
+    ].join('\n')
+  const ours = '\tappLifecycle := provideAppLifecycle(client, pluginManager)\n' + cleanup +
+    '\treturn provideAppLifecycle(\n\t\tpluginManager,\n\t).Cleanup\n}\n' +
+    'func provideAppLifecycle(\n' + plugin + ') *AppLifecycle {\n\tbackgroundSteps := []cleanupStep{\n'
+  const [updated, , remaining] = composeLotteryLifecycle(file, ours, base, theirs)
+  assert.equal(remaining, base)
+  assert.match(updated, /provideAppLifecycle\(client, pluginManager, botLotteryService\)/)
+  assert.match(updated, /pluginManager,\n\t\tbotLottery,\n\t\)\.Cleanup/)
+  assert.match(updated, /backgroundSteps := [\s\S]*botLottery\.Stop\(\)/)
+  assert.equal(composeLotteryLifecycle(file, updated, base, theirs)[0], updated)
+  assert.throws(() => composeLotteryLifecycle(file, ours, base, theirs + 'extra'), /Unexpected QQ lottery cleanup/)
+  assert.throws(() => composeLotteryLifecycle(file, ours.replace('backgroundSteps', 'renamed'), base, theirs), /lifecycle anchor/)
+})
+
+test('independent 401 tests survive both passes of the website overlay', () => {
+  const file = 'frontend/src/api/__tests__/client.spec.ts'
+  const quota = ["    it.each(['OPENAI_QUOTA_UPSTREAM_ERROR', 'OPENAI_QUOTA_RESET_UPSTREAM_ERROR'])(", '    )', '']
+  const home = ["    it.each([true, false])('preserves opt-in home navigation on anonymous 401: %s', async () => {})", '']
+  const expected = [...quota, ...home].join('\n')
+  for (const ours of [quota, [...quota, ...home]]) {
+    assert.equal(composeSharedConflicts(file, conflict(ours, [], home), {}), expected)
+  }
+  assert.throws(() => composeSharedConflicts(file, conflict(quota, ['existing test'], home), {}), /Unexpected API client/)
 })

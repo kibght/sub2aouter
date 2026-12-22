@@ -273,6 +273,15 @@ export function composeSharedConflicts(file, merged, context) {
       resolved = []; needsRouter = true
     } else if (file === 'backend/internal/server/routes/bot_test.go') resolved = composeTestSuperset(block)
     else if (file === 'frontend/src/views/admin/SettingsView.vue') resolved = composeProperties(block)
+    else if (file === 'frontend/src/api/__tests__/client.spec.ts') {
+      const quota = "    it.each(['OPENAI_QUOTA_UPSTREAM_ERROR', 'OPENAI_QUOTA_RESET_UPSTREAM_ERROR'])("
+      const home = "    it.each([true, false])('preserves opt-in home navigation on anonymous 401: %s',"
+      if (block.base.length || block.ours[0] !== quota || !block.theirs[0]?.startsWith(home)) fail('Unexpected API client test conflict')
+      const ours = block.ours.join('\n')
+      const theirs = block.theirs.join('\n')
+      if (ours.includes(home) && !ours.endsWith(theirs)) fail('Different home navigation tests')
+      resolved = ours.endsWith(theirs) ? block.ours : [...block.ours, ...block.theirs]
+    }
     else fail('Three-way merge conflict in ' + file)
     output.push(...resolved)
   }
@@ -335,14 +344,64 @@ export function migrateBotRoutePaths(file, value) {
   return Buffer.isBuffer(value) ? Buffer.from(migrated, 'utf8') : migrated
 }
 
+// Newer upstream versions split worker shutdown from request cleanup.
+// Rebase only the reviewed lottery worker changes onto the new lifecycle.
+export function composeLotteryLifecycle(file, ours, base, theirs) {
+  const generated = file === 'backend/cmd/server/wire_gen.go'
+  if ((!generated && file !== 'backend/cmd/server/wire.go') || !ours.includes('func provideAppLifecycle(')
+    || !theirs.includes('botLottery.Stop()') || theirs.includes('func provideAppLifecycle(')) return [ours, base, theirs]
+
+  const param = '\tbotLottery *service.BotLotteryService,\n'
+  const step = [
+    '\t\t{"BotLotteryService", func() error {',
+    '\t\t\tif botLottery != nil {',
+    '\t\t\t\tbotLottery.Stop()',
+    '\t\t\t}',
+    '\t\t\treturn nil',
+    '\t\t}},',
+    '',
+  ].join('\n')
+  const oldStep = step.replace(/^\t/gm, '\t\t')
+  const start = 'func provideCleanup(\n'
+  const original = base.slice(base.indexOf(start))
+  const legacy = original.replace(') func() {', param + ') func() {')
+    .replace('\t\tparallelSteps := []cleanupStep{\n', (line) => line + oldStep)
+  if (!base.includes(start) || !legacy.includes(oldStep) || !theirs.endsWith(legacy)) fail('Unexpected QQ lottery cleanup in ' + file)
+  theirs = theirs.slice(0, -legacy.length) + original
+  if (generated) {
+    const call = base.match(/^\tv := provideCleanup\(.+, pluginManager\)$/m)?.[0]
+    if (!call || !theirs.includes(call.slice(0, -1) + ', botLotteryService)')) fail('Unexpected QQ cleanup arguments')
+    theirs = theirs.replace(call.slice(0, -1) + ', botLotteryService)', call)
+  }
+
+  const attach = (anchor, updated) => {
+    if (ours.split(updated).length === 2) return
+    if (ours.split(anchor).length !== 2) fail('Unexpected lottery lifecycle anchor in ' + file)
+    ours = ours.replace(anchor, () => updated)
+  }
+  const plugin = '\tpluginManager *service.PluginManager,\n'
+  for (const end of [') func() {', ') *AppLifecycle {']) attach(plugin + end, plugin + param + end)
+  attach('\t\tpluginManager,\n\t).Cleanup', '\t\tpluginManager,\n\t\tbotLottery,\n\t).Cleanup')
+  const workers = '\tbackgroundSteps := []cleanupStep{\n'
+  attach(workers, workers + step)
+  if (generated) {
+    const call = ours.match(/^\tappLifecycle := provideAppLifecycle\(.+, pluginManager(?:, botLotteryService)?\)$/m)?.[0]
+    if (!call) fail('Unexpected generated lifecycle arguments')
+    ours = ours.replace(call, call.replace(/, pluginManager\)$/, ', pluginManager, botLotteryService)'))
+  }
+  if (ours.split('botLottery.Stop()').length !== 2 || ours.split(param).length !== 3) fail('Duplicate lottery lifecycle wiring')
+  return [ours, base, theirs]
+}
+
 function mergeText(root, file, ours, base, theirs) {
+  const inputs = composeLotteryLifecycle(file, ...[ours, base, theirs].map(normalized))
   const temp = mkdtempSync(path.join(os.tmpdir(), 'qqbot-website-overlay-'))
   try {
     const files = ['generated', 'base', 'source'].map((name) => path.join(temp, name))
-    for (const [index, value] of [ours, base, theirs].entries()) writeFileSync(files[index], normalized(value), 'utf8')
+    for (const [index, value] of inputs.entries()) writeFileSync(files[index], value, 'utf8')
     const result = git(root, ['merge-file', '-p', '--diff3', '-L', 'generated', '-L', 'manifest-base', '-L', 'QQbot', ...files], { accept: Array.from({ length: 128 }, (_, index) => index) })
     let merged = text(result.stdout, file)
-    if (result.status !== 0) merged = composeSharedConflicts(file, merged, { ours: normalized(ours), base: normalized(base), theirs: normalized(theirs) })
+    if (result.status !== 0) merged = composeSharedConflicts(file, merged, { ours: inputs[0], base: inputs[1], theirs: inputs[2] })
     if (/^(?:<<<<<<< |\|\|\|\|\|\|\| |=======\s*$|>>>>>>> )/m.test(merged)) fail('Unresolved merge markers in ' + file)
     if (ours.includes('\r\n') && !ours.replaceAll('\r\n', '').includes('\n')) merged = merged.replaceAll('\n', '\r\n')
     return Buffer.from(merged, 'utf8')
