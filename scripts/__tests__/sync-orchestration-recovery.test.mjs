@@ -41,6 +41,7 @@ async function outputs(t, env) {
       ...process.env,
       SHOULD_PUBLISH: 'false', NEEDS_BINARY_RELEASE: 'false',
       RELEASE_KIND: 'upstream', UPSTREAM_RELEASE_PUBLISHED: 'true',
+      BINARY_RELEASE_KIND: 'upstream', BINARY_IMAGE_DIGEST: '', RELEASE_IMAGE_DIGEST: '',
       RELEASE_VERSION: '', BINARY_RELEASE_VERSION: '', BINARY_RELEASE_REF: '',
       RELEASE_COMMIT: '', LATEST_RELEASE_VERSION: '1.2.3',
       UPSTREAM_RELEASE_TAG: 'v0.2.20', UPSTREAM_SHA: 'c'.repeat(40),
