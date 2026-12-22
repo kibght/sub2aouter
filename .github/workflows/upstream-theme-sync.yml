@@ -656,7 +656,11 @@ jobs:
 
       - name: Verify published migration identities
         if: env.SHOULD_PUBLISH == 'true'
-        run: node scripts/reconcile-published-migrations.mjs --root "$GENERATED_DIR" --baseline "$MIGRATION_BASELINE_SHA" --check
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/reconcile-published-migrations.mjs --root "$GENERATED_DIR" --baseline "$MIGRATION_BASELINE_SHA"
+          node scripts/reconcile-published-migrations.mjs --root "$GENERATED_DIR" --baseline "$MIGRATION_BASELINE_SHA" --check
 
       - name: Write unified release metadata
         if: env.SHOULD_PUBLISH == 'true'

@@ -205,6 +205,9 @@ test('release workflow freezes its published baseline and reconciles before feat
     assert.match(step, /node scripts\/reconcile-published-migrations\.mjs --root "\$GENERATED_DIR" --baseline "\$MIGRATION_BASELINE_SHA"/)
   }
   assert.match(preStep, /--allow-missing/)
-  assert.match(finalStep, /--check/)
+  const command = 'node scripts/reconcile-published-migrations.mjs --root "$GENERATED_DIR" --baseline "$MIGRATION_BASELINE_SHA"'
+  assert.deepEqual(finalStep.split('\n').map((line) => line.trim()).filter((line) => line.startsWith(command)), [
+    command, command + ' --check',
+  ])
   assert.doesNotMatch(finalStep, /--allow-missing/)
 })
