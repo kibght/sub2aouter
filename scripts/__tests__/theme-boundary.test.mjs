@@ -5,18 +5,13 @@ import test from 'node:test'
 const root = new URL('../../', import.meta.url)
 const read = (path) => readFile(new URL(path, root), 'utf8')
 
-test('theme backend changes stay within the authorized updater files', async () => {
+test('theme overlay never targets backend implementation files', async () => {
   const manifest = JSON.parse(await read('theme/apophis/manifest.json'))
   const targets = [
     ...(manifest.files || []).map((entry) => entry.target),
     ...(manifest.patches || []).map((entry) => entry.target),
   ]
-  assert.deepEqual([...new Set(targets.filter((target) => target === 'backend' || target.startsWith('backend/')))].sort(), [
-    'backend/internal/repository/github_release_private_assets_test.go',
-    'backend/internal/repository/github_release_service.go',
-    'backend/internal/service/update_private_assets_test.go',
-    'backend/internal/service/update_service.go',
-  ])
+  assert.deepEqual([...new Set(targets.filter((target) => target === 'backend' || target.startsWith('backend/')))].sort(), ['backend/internal/service/update_service.go'])
 })
 
 test('shipped theme contains no target-site brand, domain, or account credentials', async () => {
