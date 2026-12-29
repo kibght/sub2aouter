@@ -1,0 +1,15 @@
+	Assets      []Asset `json:"assets,omitempty"`
+}
+
+// Asset represents a release asset
+type Asset struct {
+	Name        string `json:"name"`
+	DownloadURL string `json:"download_url"`
+	APIURL      string `json:"api_url,omitempty"`
+	Size        int64  `json:"size"`
+}
+
+// GitHubRelease represents GitHub API response
+type GitHubRelease struct {
+	TagName     string        `json:"tag_name"`
+	Name        string        `json:"name"`

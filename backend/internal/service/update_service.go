@@ -107,6 +107,7 @@ type ReleaseInfo struct {
 type Asset struct {
 	Name        string `json:"name"`
 	DownloadURL string `json:"download_url"`
+	APIURL      string `json:"api_url,omitempty"`
 	Size        int64  `json:"size"`
 }
 
@@ -132,6 +133,7 @@ type RollbackVersion struct {
 type GitHubAsset struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
+	APIURL             string `json:"url"`
 	Size               int64  `json:"size"`
 }
 
@@ -187,15 +189,17 @@ func (s *UpdateService) PerformUpdate(ctx context.Context) error {
 func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []Asset) error {
 	// Find matching archive and checksum for current platform
 	archiveName := s.getArchiveName()
+	var archiveFileName string
 	var downloadURL string
 	var checksumURL string
 
 	for _, asset := range releaseAssets {
 		if strings.Contains(asset.Name, archiveName) && !strings.HasSuffix(asset.Name, ".txt") {
-			downloadURL = asset.DownloadURL
+			archiveFileName = filepath.Base(asset.Name)
+			downloadURL = releaseAssetDownloadURL(asset)
 		}
 		if asset.Name == "checksums.txt" {
-			checksumURL = asset.DownloadURL
+			checksumURL = releaseAssetDownloadURL(asset)
 		}
 	}
 
@@ -231,7 +235,7 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
 	defer func() { _ = os.RemoveAll(tempDir) }()
 
 	// Download archive
-	archivePath := filepath.Join(tempDir, filepath.Base(downloadURL))
+	archivePath := filepath.Join(tempDir, archiveFileName)
 	if err := s.downloadFile(ctx, downloadURL, archivePath); err != nil {
 		return fmt.Errorf("download failed: %w", err)
 	}
@@ -398,6 +402,7 @@ func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) e
 		assets[i] = Asset{
 			Name:        a.Name,
 			DownloadURL: a.BrowserDownloadURL,
+			APIURL:      a.APIURL,
 			Size:        a.Size,
 		}
 	}
@@ -457,6 +462,7 @@ func (s *UpdateService) fetchLatestRelease(ctx context.Context) (*UpdateInfo, er
 		assets[i] = Asset{
 			Name:        a.Name,
 			DownloadURL: a.BrowserDownloadURL,
+			APIURL:      a.APIURL,
 			Size:        a.Size,
 		}
 	}
@@ -487,6 +493,13 @@ func (s *UpdateService) getArchiveName() string {
 	return fmt.Sprintf("%s_%s", osName, arch)
 }
 
+func releaseAssetDownloadURL(asset Asset) string {
+	if asset.APIURL != "" {
+		return asset.APIURL
+	}
+	return asset.DownloadURL
+}
+
 // validateDownloadURL checks if the URL is from an allowed domain
 // SECURITY: This prevents SSRF and ensures downloads only come from trusted GitHub domains
 func validateDownloadURL(rawURL string) error {
@@ -498,6 +511,18 @@ func validateDownloadURL(rawURL string) error {
 	// Must be HTTPS
 	if parsedURL.Scheme != "https" {
 		return fmt.Errorf("only HTTPS URLs are allowed")
+	}
+	if parsedURL.User != nil {
+		return fmt.Errorf("download URL must not contain credentials")
+	}
+	if parsedURL.Host == "api.github.com" {
+		prefix := "/repos/" + githubRepo + "/releases/assets/"
+		assetID, parseErr := strconv.ParseUint(strings.TrimPrefix(parsedURL.Path, prefix), 10, 64)
+		if !strings.HasPrefix(parsedURL.Path, prefix) || parseErr != nil || assetID == 0 ||
+			parsedURL.RawQuery != "" || parsedURL.ForceQuery || parsedURL.Fragment != "" || parsedURL.RawPath != "" {
+			return fmt.Errorf("invalid GitHub release asset API URL")
+		}
+		return nil
 	}
 
 	// Check against allowed hosts

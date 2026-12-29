@@ -1,0 +1,44 @@
+
+func (s *UpdateService) getArchiveName() string {
+	osName := runtime.GOOS
+	arch := runtime.GOARCH
+	return fmt.Sprintf("%s_%s", osName, arch)
+}
+
+func releaseAssetDownloadURL(asset Asset) string {
+	if asset.APIURL != "" {
+		return asset.APIURL
+	}
+	return asset.DownloadURL
+}
+
+// validateDownloadURL checks if the URL is from an allowed domain
+// SECURITY: This prevents SSRF and ensures downloads only come from trusted GitHub domains
+func validateDownloadURL(rawURL string) error {
+	parsedURL, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("invalid URL: %w", err)
+	}
+
+	// Must be HTTPS
+	if parsedURL.Scheme != "https" {
+		return fmt.Errorf("only HTTPS URLs are allowed")
+	}
+	if parsedURL.User != nil {
+		return fmt.Errorf("download URL must not contain credentials")
+	}
+	if parsedURL.Host == "api.github.com" {
+		prefix := "/repos/" + githubRepo + "/releases/assets/"
+		assetID, parseErr := strconv.ParseUint(strings.TrimPrefix(parsedURL.Path, prefix), 10, 64)
+		if !strings.HasPrefix(parsedURL.Path, prefix) || parseErr != nil || assetID == 0 ||
+			parsedURL.RawQuery != "" || parsedURL.ForceQuery || parsedURL.Fragment != "" || parsedURL.RawPath != "" {
+			return fmt.Errorf("invalid GitHub release asset API URL")
+		}
+		return nil
+	}
+
+	// Check against allowed hosts
+	host := parsedURL.Host
+	// GitHub release URLs can be from github.com or objects.githubusercontent.com
+	if host != allowedDownloadHost &&
+		!strings.HasSuffix(host, "."+allowedDownloadHost) &&

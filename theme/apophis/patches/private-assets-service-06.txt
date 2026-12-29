@@ -1,0 +1,15 @@
+	latestVersion := strings.TrimPrefix(release.TagName, "v")
+
+	assets := make([]Asset, len(release.Assets))
+	for i, a := range release.Assets {
+		assets[i] = Asset{
+			Name:        a.Name,
+			DownloadURL: a.BrowserDownloadURL,
+			APIURL:      a.APIURL,
+			Size:        a.Size,
+		}
+	}
+
+	return &UpdateInfo{
+		CurrentVersion: s.currentVersion,
+		LatestVersion:  latestVersion,

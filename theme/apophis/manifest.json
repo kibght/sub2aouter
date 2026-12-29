@@ -61,6 +61,14 @@
     {
       "source": "files/.goreleaser.theme.yaml",
       "target": ".goreleaser.theme.yaml"
+    },
+    {
+      "source": "files/backend/internal/repository/github_release_private_assets_test.go",
+      "target": "backend/internal/repository/github_release_private_assets_test.go"
+    },
+    {
+      "source": "files/backend/internal/service/update_private_assets_test.go",
+      "target": "backend/internal/service/update_private_assets_test.go"
     }
   ],
   "patches": [
@@ -636,6 +644,90 @@
       "source": "patches/auth-source-default-quotas-count-fixture.txt",
       "sentinel": "expect(Object.keys(result).sort()).toEqual(Object.keys(allNullQuotas).sort())",
       "optional": true
+    },
+    {
+      "target": "backend/internal/repository/github_release_service.go",
+      "operation": "replace",
+      "marker": "\t\tif strings.TrimSpace(proxyURL) != \"\" && !allowDirectOnProxyError {\n\t\t\tslog.Warn(\"proxy download client init failed, all requests will fail\", \"service\", \"github_release\", \"error\", err)\n\t\t\treturn &githubReleaseClientError{err: fmt.Errorf(\"proxy client init failed and direct fallback is disabled; set security.proxy_fallback.allow_direct_on_error=true to allow fallback: %w\", err)}\n\t\t}\n\t\tdownloadClient = &http.Client{Timeout: 10 * time.Minute}\n\t}\n\tdownloadClient = cloneHTTPClient(downloadClient)\n\n\treturn &githubReleaseClient{\n\t\thttpClient:         apiClient,\n\t\tdownloadHTTPClient: downloadClient,\n\t\tupdateGitHubToken:  os.Getenv(\"UPDATE_GITHUB_TOKEN\"),\n\t}\n}\n",
+      "source": "patches/private-assets-repository-01.txt",
+      "sentinel": "\t\tif strings.TrimSpace(proxyURL) != \"\" && !allowDirectOnProxyError {\n\t\t\tslog.Warn(\"proxy download client init failed, all requests will fail\", \"service\", \"github_release\", \"error\", err)\n\t\t\treturn &githubReleaseClientError{err: fmt.Errorf(\"proxy client init failed and direct fallback is disabled; set security.proxy_fallback.allow_direct_on_error=true to allow fallback: %w\", err)}\n\t\t}\n\t\tdownloadClient = &http.Client{Timeout: 10 * time.Minute}\n\t}\n\tdownloadClient = cloneHTTPClient(downloadClient)\n\tdownloadClient.CheckRedirect = githubAPICheckRedirect(downloadClient.CheckRedirect)\n\n\treturn &githubReleaseClient{\n\t\thttpClient:         apiClient,\n\t\tdownloadHTTPClient: downloadClient,\n\t\tupdateGitHubToken:  os.Getenv(\"UPDATE_GITHUB_TOKEN\"),\n\t}\n}\n"
+    },
+    {
+      "target": "backend/internal/repository/github_release_service.go",
+      "operation": "replace",
+      "marker": "func isGitHubAPIURL(url *url.URL) bool {\n\treturn url != nil && strings.EqualFold(url.Scheme, \"https\") && url.User == nil &&\n\t\tstrings.EqualFold(url.Host, \"api.github.com\")\n}\n\nfunc githubAPICheckRedirect(previous func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {\n\treturn func(req *http.Request, via []*http.Request) error {\n\t\tif !isGitHubAPIURL(req.URL) {\n\t\t\treq.Header.Del(\"Authorization\")\n\t\t}\n\t\tif previous != nil {\n\t\t\treturn previous(req, via)\n\t\t}\n\t\treturn nil\n",
+      "source": "patches/private-assets-repository-02.txt",
+      "sentinel": "func isGitHubAPIURL(url *url.URL) bool {\n\treturn url != nil && strings.EqualFold(url.Scheme, \"https\") && url.User == nil &&\n\t\tstrings.EqualFold(url.Host, \"api.github.com\")\n}\n\nfunc githubAPICheckRedirect(previous func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {\n\treturn func(req *http.Request, via []*http.Request) error {\n\t\tif len(via) >= 10 {\n\t\t\treturn fmt.Errorf(\"stopped after 10 redirects\")\n\t\t}\n\t\tif !isGitHubAPIURL(req.URL) {\n\t\t\treq.Header.Del(\"Authorization\")\n\t\t}\n\t\tif previous != nil {\n\t\t\treturn previous(req, via)\n\t\t}\n\t\treturn nil\n"
+    },
+    {
+      "target": "backend/internal/repository/github_release_service.go",
+      "operation": "replace",
+      "marker": "\t\treturn nil, err\n\t}\n\n\treturn releases, nil\n}\n\nfunc (c *githubReleaseClient) DownloadFile(ctx context.Context, url, dest string, maxSize int64) error {\n\treq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)\n\tif err != nil {\n\t\treturn err\n\t}\n\n\t// 使用预配置的下载客户端（已包含代理配置）\n\tresp, err := c.downloadHTTPClient.Do(req)\n\tif err != nil {\n",
+      "source": "patches/private-assets-repository-03.txt",
+      "sentinel": "\t\treturn nil, err\n\t}\n\n\treturn releases, nil\n}\n\nfunc (c *githubReleaseClient) DownloadFile(ctx context.Context, url, dest string, maxSize int64) error {\n\treq, err := c.newAssetRequest(ctx, url)\n\tif err != nil {\n\t\treturn err\n\t}\n\n\t// 使用预配置的下载客户端（已包含代理配置）\n\tresp, err := c.downloadHTTPClient.Do(req)\n\tif err != nil {\n"
+    },
+    {
+      "target": "backend/internal/repository/github_release_service.go",
+      "operation": "replace",
+      "marker": "\t\treturn fmt.Errorf(\"download exceeded maximum size of %d bytes\", maxSize)\n\t}\n\n\treturn nil\n}\n\nfunc (c *githubReleaseClient) FetchChecksumFile(ctx context.Context, url string) ([]byte, error) {\n\treq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\n\tresp, err := c.httpClient.Do(req)\n\tif err != nil {\n\t\treturn nil, err\n",
+      "source": "patches/private-assets-repository-04.txt",
+      "sentinel": "\t\treturn fmt.Errorf(\"download exceeded maximum size of %d bytes\", maxSize)\n\t}\n\n\treturn nil\n}\n\nfunc (c *githubReleaseClient) FetchChecksumFile(ctx context.Context, url string) ([]byte, error) {\n\treq, err := c.newAssetRequest(ctx, url)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\n\tresp, err := c.httpClient.Do(req)\n\tif err != nil {\n\t\treturn nil, err\n"
+    },
+    {
+      "target": "backend/internal/repository/github_release_service.go",
+      "operation": "replace",
+      "marker": "\n\tif resp.StatusCode != http.StatusOK {\n\t\treturn nil, fmt.Errorf(\"HTTP %d\", resp.StatusCode)\n\t}\n\n\treturn io.ReadAll(resp.Body)\n}\n",
+      "source": "patches/private-assets-repository-05.txt",
+      "sentinel": "\n\tif resp.StatusCode != http.StatusOK {\n\t\treturn nil, fmt.Errorf(\"HTTP %d\", resp.StatusCode)\n\t}\n\n\treturn io.ReadAll(resp.Body)\n}\n\nfunc (c *githubReleaseClient) newAssetRequest(ctx context.Context, assetURL string) (*http.Request, error) {\n\treq, err := c.newAPIRequest(ctx, assetURL)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\t// The asset API otherwise returns JSON metadata instead of the file.\n\treq.Header.Set(\"Accept\", \"application/octet-stream\")\n\treturn req, nil\n}\n"
+    },
+    {
+      "target": "backend/internal/service/update_service.go",
+      "operation": "replace",
+      "marker": "\tAssets      []Asset `json:\"assets,omitempty\"`\n}\n\n// Asset represents a release asset\ntype Asset struct {\n\tName        string `json:\"name\"`\n\tDownloadURL string `json:\"download_url\"`\n\tSize        int64  `json:\"size\"`\n}\n\n// GitHubRelease represents GitHub API response\ntype GitHubRelease struct {\n\tTagName     string        `json:\"tag_name\"`\n\tName        string        `json:\"name\"`\n",
+      "source": "patches/private-assets-service-01.txt",
+      "sentinel": "\tAssets      []Asset `json:\"assets,omitempty\"`\n}\n\n// Asset represents a release asset\ntype Asset struct {\n\tName        string `json:\"name\"`\n\tDownloadURL string `json:\"download_url\"`\n\tAPIURL      string `json:\"api_url,omitempty\"`\n\tSize        int64  `json:\"size\"`\n}\n\n// GitHubRelease represents GitHub API response\ntype GitHubRelease struct {\n\tTagName     string        `json:\"tag_name\"`\n\tName        string        `json:\"name\"`\n"
+    },
+    {
+      "target": "backend/internal/service/update_service.go",
+      "operation": "replace",
+      "marker": "\tPublishedAt string `json:\"published_at\"`\n\tHTMLURL     string `json:\"html_url\"`\n}\n\ntype GitHubAsset struct {\n\tName               string `json:\"name\"`\n\tBrowserDownloadURL string `json:\"browser_download_url\"`\n\tSize               int64  `json:\"size\"`\n}\n\n// CheckUpdate checks for available updates\nfunc (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInfo, error) {\n\t// Try cache first\n\tif !force {\n",
+      "source": "patches/private-assets-service-02.txt",
+      "sentinel": "\tPublishedAt string `json:\"published_at\"`\n\tHTMLURL     string `json:\"html_url\"`\n}\n\ntype GitHubAsset struct {\n\tName               string `json:\"name\"`\n\tBrowserDownloadURL string `json:\"browser_download_url\"`\n\tAPIURL             string `json:\"url\"`\n\tSize               int64  `json:\"size\"`\n}\n\n// CheckUpdate checks for available updates\nfunc (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInfo, error) {\n\t// Try cache first\n\tif !force {\n"
+    },
+    {
+      "target": "backend/internal/service/update_service.go",
+      "operation": "replace",
+      "marker": "\n// applyReleaseAssets downloads the platform archive from the given release assets,\n// verifies its checksum, and atomically swaps the running binary.\n// Shared by PerformUpdate (latest) and RollbackToVersion (specific older version).\nfunc (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []Asset) error {\n\t// Find matching archive and checksum for current platform\n\tarchiveName := s.getArchiveName()\n\tvar downloadURL string\n\tvar checksumURL string\n\n\tfor _, asset := range releaseAssets {\n\t\tif strings.Contains(asset.Name, archiveName) && !strings.HasSuffix(asset.Name, \".txt\") {\n\t\t\tdownloadURL = asset.DownloadURL\n\t\t}\n\t\tif asset.Name == \"checksums.txt\" {\n\t\t\tchecksumURL = asset.DownloadURL\n\t\t}\n\t}\n\n\tif downloadURL == \"\" {\n\t\treturn fmt.Errorf(\"no compatible release found for %s/%s\", runtime.GOOS, runtime.GOARCH)\n\t}\n",
+      "source": "patches/private-assets-service-03.txt",
+      "sentinel": "\n// applyReleaseAssets downloads the platform archive from the given release assets,\n// verifies its checksum, and atomically swaps the running binary.\n// Shared by PerformUpdate (latest) and RollbackToVersion (specific older version).\nfunc (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []Asset) error {\n\t// Find matching archive and checksum for current platform\n\tarchiveName := s.getArchiveName()\n\tvar archiveFileName string\n\tvar downloadURL string\n\tvar checksumURL string\n\n\tfor _, asset := range releaseAssets {\n\t\tif strings.Contains(asset.Name, archiveName) && !strings.HasSuffix(asset.Name, \".txt\") {\n\t\t\tarchiveFileName = filepath.Base(asset.Name)\n\t\t\tdownloadURL = releaseAssetDownloadURL(asset)\n\t\t}\n\t\tif asset.Name == \"checksums.txt\" {\n\t\t\tchecksumURL = releaseAssetDownloadURL(asset)\n\t\t}\n\t}\n\n\tif downloadURL == \"\" {\n\t\treturn fmt.Errorf(\"no compatible release found for %s/%s\", runtime.GOOS, runtime.GOARCH)\n\t}\n"
+    },
+    {
+      "target": "backend/internal/service/update_service.go",
+      "operation": "replace",
+      "marker": "\ttempDir, err := os.MkdirTemp(exeDir, \".sub2api-update-*\")\n\tif err != nil {\n\t\treturn fmt.Errorf(\"failed to create temp dir: %w\", err)\n\t}\n\tdefer func() { _ = os.RemoveAll(tempDir) }()\n\n\t// Download archive\n\tarchivePath := filepath.Join(tempDir, filepath.Base(downloadURL))\n\tif err := s.downloadFile(ctx, downloadURL, archivePath); err != nil {\n\t\treturn fmt.Errorf(\"download failed: %w\", err)\n\t}\n\n\t// Verify checksum if available\n\tif checksumURL != \"\" {\n\t\tif err := s.verifyChecksum(ctx, archivePath, checksumURL); err != nil {\n",
+      "source": "patches/private-assets-service-04.txt",
+      "sentinel": "\ttempDir, err := os.MkdirTemp(exeDir, \".sub2api-update-*\")\n\tif err != nil {\n\t\treturn fmt.Errorf(\"failed to create temp dir: %w\", err)\n\t}\n\tdefer func() { _ = os.RemoveAll(tempDir) }()\n\n\t// Download archive\n\tarchivePath := filepath.Join(tempDir, archiveFileName)\n\tif err := s.downloadFile(ctx, downloadURL, archivePath); err != nil {\n\t\treturn fmt.Errorf(\"download failed: %w\", err)\n\t}\n\n\t// Verify checksum if available\n\tif checksumURL != \"\" {\n\t\tif err := s.verifyChecksum(ctx, archivePath, checksumURL); err != nil {\n"
+    },
+    {
+      "target": "backend/internal/service/update_service.go",
+      "operation": "replace",
+      "marker": "\t}\n\n\tassets := make([]Asset, len(match.Assets))\n\tfor i, a := range match.Assets {\n\t\tassets[i] = Asset{\n\t\t\tName:        a.Name,\n\t\t\tDownloadURL: a.BrowserDownloadURL,\n\t\t\tSize:        a.Size,\n\t\t}\n\t}\n\n\treturn s.applyReleaseAssets(ctx, assets)\n}\n",
+      "source": "patches/private-assets-service-05.txt",
+      "sentinel": "\t}\n\n\tassets := make([]Asset, len(match.Assets))\n\tfor i, a := range match.Assets {\n\t\tassets[i] = Asset{\n\t\t\tName:        a.Name,\n\t\t\tDownloadURL: a.BrowserDownloadURL,\n\t\t\tAPIURL:      a.APIURL,\n\t\t\tSize:        a.Size,\n\t\t}\n\t}\n\n\treturn s.applyReleaseAssets(ctx, assets)\n}\n"
+    },
+    {
+      "target": "backend/internal/service/update_service.go",
+      "operation": "replace",
+      "marker": "\tlatestVersion := strings.TrimPrefix(release.TagName, \"v\")\n\n\tassets := make([]Asset, len(release.Assets))\n\tfor i, a := range release.Assets {\n\t\tassets[i] = Asset{\n\t\t\tName:        a.Name,\n\t\t\tDownloadURL: a.BrowserDownloadURL,\n\t\t\tSize:        a.Size,\n\t\t}\n\t}\n\n\treturn &UpdateInfo{\n\t\tCurrentVersion: s.currentVersion,\n\t\tLatestVersion:  latestVersion,\n",
+      "source": "patches/private-assets-service-06.txt",
+      "sentinel": "\tlatestVersion := strings.TrimPrefix(release.TagName, \"v\")\n\n\tassets := make([]Asset, len(release.Assets))\n\tfor i, a := range release.Assets {\n\t\tassets[i] = Asset{\n\t\t\tName:        a.Name,\n\t\t\tDownloadURL: a.BrowserDownloadURL,\n\t\t\tAPIURL:      a.APIURL,\n\t\t\tSize:        a.Size,\n\t\t}\n\t}\n\n\treturn &UpdateInfo{\n\t\tCurrentVersion: s.currentVersion,\n\t\tLatestVersion:  latestVersion,\n"
+    },
+    {
+      "target": "backend/internal/service/update_service.go",
+      "operation": "replace",
+      "marker": "\nfunc (s *UpdateService) getArchiveName() string {\n\tosName := runtime.GOOS\n\tarch := runtime.GOARCH\n\treturn fmt.Sprintf(\"%s_%s\", osName, arch)\n}\n\n// validateDownloadURL checks if the URL is from an allowed domain\n// SECURITY: This prevents SSRF and ensures downloads only come from trusted GitHub domains\nfunc validateDownloadURL(rawURL string) error {\n\tparsedURL, err := url.Parse(rawURL)\n\tif err != nil {\n\t\treturn fmt.Errorf(\"invalid URL: %w\", err)\n\t}\n\n\t// Must be HTTPS\n\tif parsedURL.Scheme != \"https\" {\n\t\treturn fmt.Errorf(\"only HTTPS URLs are allowed\")\n\t}\n\n\t// Check against allowed hosts\n\thost := parsedURL.Host\n\t// GitHub release URLs can be from github.com or objects.githubusercontent.com\n\tif host != allowedDownloadHost &&\n\t\t!strings.HasSuffix(host, \".\"+allowedDownloadHost) &&\n",
+      "source": "patches/private-assets-service-07.txt",
+      "sentinel": "\nfunc (s *UpdateService) getArchiveName() string {\n\tosName := runtime.GOOS\n\tarch := runtime.GOARCH\n\treturn fmt.Sprintf(\"%s_%s\", osName, arch)\n}\n\nfunc releaseAssetDownloadURL(asset Asset) string {\n\tif asset.APIURL != \"\" {\n\t\treturn asset.APIURL\n\t}\n\treturn asset.DownloadURL\n}\n\n// validateDownloadURL checks if the URL is from an allowed domain\n// SECURITY: This prevents SSRF and ensures downloads only come from trusted GitHub domains\nfunc validateDownloadURL(rawURL string) error {\n\tparsedURL, err := url.Parse(rawURL)\n\tif err != nil {\n\t\treturn fmt.Errorf(\"invalid URL: %w\", err)\n\t}\n\n\t// Must be HTTPS\n\tif parsedURL.Scheme != \"https\" {\n\t\treturn fmt.Errorf(\"only HTTPS URLs are allowed\")\n\t}\n\tif parsedURL.User != nil {\n\t\treturn fmt.Errorf(\"download URL must not contain credentials\")\n\t}\n\tif parsedURL.Host == \"api.github.com\" {\n\t\tprefix := \"/repos/\" + githubRepo + \"/releases/assets/\"\n\t\tassetID, parseErr := strconv.ParseUint(strings.TrimPrefix(parsedURL.Path, prefix), 10, 64)\n\t\tif !strings.HasPrefix(parsedURL.Path, prefix) || parseErr != nil || assetID == 0 ||\n\t\t\tparsedURL.RawQuery != \"\" || parsedURL.ForceQuery || parsedURL.Fragment != \"\" || parsedURL.RawPath != \"\" {\n\t\t\treturn fmt.Errorf(\"invalid GitHub release asset API URL\")\n\t\t}\n\t\treturn nil\n\t}\n\n\t// Check against allowed hosts\n\thost := parsedURL.Host\n\t// GitHub release URLs can be from github.com or objects.githubusercontent.com\n\tif host != allowedDownloadHost &&\n\t\t!strings.HasSuffix(host, \".\"+allowedDownloadHost) &&\n"
     }
   ]
 }
