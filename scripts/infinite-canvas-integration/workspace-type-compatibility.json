@@ -1,0 +1,112 @@
+[
+  {
+    "file": "packages/workbench/src/components/canvas/canvas-prompt-chip-input.tsx",
+    "marker": "    wrapper.dataset.refLabel = reference.label;\n    if (reference.kind === \"image\") {",
+    "replacement": "    wrapper.dataset.refLabel = reference.label;\n    if (wrapper instanceof HTMLButtonElement) {"
+  },
+  {
+    "file": "packages/plugin-sdk/src/types.ts",
+    "marker": "| { location: \"canvas.selectionToolbar\"; nodeIds: string[] }",
+    "replacement": "| { location: \"canvas.selectionToolbar\"; nodeIds: readonly string[] }"
+  },
+  {
+    "file": "packages/workbench/src/lib/agent/agent-site-tools.ts",
+    "marker": "metadata: { content: item.content, status: \"success\" }",
+    "replacement": "metadata: { content: item.content, status: \"success\" as const }"
+  },
+  {
+    "file": "packages/workbench/src/lib/agent/agent-site-tools.ts",
+    "marker": "source: \"canvas\" | \"image\" | \"video\"; status: GenerationStatus",
+    "replacement": "source: \"canvas\" | \"image\" | \"video\" | \"audio\"; status: GenerationStatus"
+  },
+  {
+    "file": "packages/workbench/src/lib/canvas/canvas-session.ts",
+    "marker": "private history = readonlySnapshot({ past: [], future: [] }) as History;",
+    "replacement": "private history = readonlySnapshot<History>({ past: [], future: [] }) as History;"
+  },
+  {
+    "file": "packages/workbench/src/lib/canvas/canvas-session.ts",
+    "marker": "readonlySnapshot(applyOps({ nodes: [], connections: [] },",
+    "replacement": "readonlySnapshot(applyOps<CanvasGraph>({ nodes: [], connections: [] },"
+  },
+  {
+    "file": "packages/workbench/src/lib/canvas/canvas-session.ts",
+    "marker": "this.snapshot = readonlySnapshot({ ...this.document,",
+    "replacement": "this.snapshot = readonlySnapshot<CanvasSessionSnapshot>({ ...this.document,"
+  },
+  {
+    "file": "packages/workbench/src/lib/canvas/canvas-session.ts",
+    "marker": "this.snapshot = readonlySnapshot({ ...before, ...target,",
+    "replacement": "this.snapshot = readonlySnapshot<CanvasSessionSnapshot>({ ...before, ...target,"
+  },
+  {
+    "file": "packages/workbench/src/lib/canvas/clipboard.ts",
+    "marker": "const value = metadata[field];",
+    "replacement": "const value: string | undefined = metadata[field];"
+  },
+  {
+    "file": "packages/workbench/src/lib/canvas/clipboard.ts",
+    "marker": "const content = parseComposerTokens(value).map((token) => {",
+    "replacement": "const content: string = parseComposerTokens(value).map((token) => {"
+  },
+  {
+    "file": "packages/workbench/src/lib/canvas/node-registry.ts",
+    "marker": "if (result && typeof (result as Promise<unknown>).then === \"function\")",
+    "replacement": "if (result && (typeof result === \"object\" || typeof result === \"function\") && \"then\" in result && typeof result.then === \"function\")"
+  },
+  {
+    "file": "packages/workbench/src/lib/canvas/project-actions.ts",
+    "marker": "    const deletion = (async () => {",
+    "replacement": "    const deletion = Promise.resolve().then(async () => {"
+  },
+  {
+    "file": "packages/workbench/src/lib/canvas/project-actions.ts",
+    "marker": "    })();\n    deletions.set(projectId, deletion);",
+    "replacement": "    });\n    deletions.set(projectId, deletion);"
+  },
+  {
+    "file": "packages/workbench/src/lib/plugins/sync-transport.ts",
+    "marker": "    const base = url.href.replace(/\\/+$/, \"\");",
+    "replacement": "    const origin = url.origin;\n    const base = url.href.replace(/\\/+$/, \"\");"
+  },
+  {
+    "file": "packages/workbench/src/lib/plugins/sync-transport.ts",
+    "marker": "&& url.origin === location.origin)",
+    "replacement": "&& origin === location.origin)"
+  },
+  {
+    "file": "packages/workbench/src/stores/use-call-script-store.ts",
+    "marker": "change: (current: ScriptDirectory) => ScriptDirectory",
+    "replacement": "change: (current: ScriptDirectory) => Omit<ScriptDirectory, \"pluginScripts\"> & Partial<Pick<ScriptDirectory, \"pluginScripts\">>"
+  },
+  {
+    "file": "packages/workbench/src/lib/canvas/canvas-export.ts",
+    "marker": "projects: readonly ReadonlySnapshot<CanvasProject>[]",
+    "replacement": "projects: readonly CanvasProject[] | readonly ReadonlySnapshot<CanvasProject>[]"
+  },
+  {
+    "file": "packages/workbench/src/lib/canvas/work-archive.ts",
+    "marker": "function canvasSnapshot(project: ReadonlySnapshot<CanvasProject>)",
+    "replacement": "function canvasSnapshot(project: CanvasProject | ReadonlySnapshot<CanvasProject>)"
+  },
+  {
+    "file": "packages/workbench/src/lib/canvas/work-archive.ts",
+    "marker": "function collectCanvases(projects: readonly ReadonlySnapshot<CanvasProject>[]",
+    "replacement": "function collectCanvases(projects: readonly CanvasProject[] | readonly ReadonlySnapshot<CanvasProject>[]"
+  },
+  {
+    "file": "packages/workbench/src/lib/canvas/work-archive.ts",
+    "marker": "function exportProjectArchive(projects: readonly ReadonlySnapshot<CanvasProject>[]",
+    "replacement": "function exportProjectArchive(projects: readonly CanvasProject[] | readonly ReadonlySnapshot<CanvasProject>[]"
+  },
+  {
+    "file": "packages/workbench/src/lib/canvas/project-export.ts",
+    "marker": "import { PluginError } from \"@infinite-canvas/shared/plugins\";",
+    "replacement": "import { PluginError } from \"@infinite-canvas/shared/plugins\";\nimport { readonlySnapshot } from \"@infinite-canvas/plugin-sdk/readonly-snapshot\";"
+  },
+  {
+    "file": "packages/workbench/src/lib/canvas/project-export.ts",
+    "marker": "await exportCanvasProjects([{ ...project, nodes: snapshot.nodes, connections: snapshot.connections, viewport: snapshot.viewport }],",
+    "replacement": "await exportCanvasProjects([readonlySnapshot({ ...project, nodes: snapshot.nodes, connections: snapshot.connections, viewport: snapshot.viewport })],"
+  }
+]
